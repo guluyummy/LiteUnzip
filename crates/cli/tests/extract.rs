@@ -1,0 +1,256 @@
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+fn sandbox() -> TempDir {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    fs::create_dir_all(&root).unwrap();
+    tempfile::tempdir_in(root.canonicalize().unwrap()).unwrap()
+}
+
+fn make(dir: &Path, names: &[&str]) {
+    let mut writer = ZipWriter::new(fs::File::create(dir.join("示例.zip")).unwrap());
+    for (i, name) in names.iter().enumerate() {
+        let method = if i % 2 == 0 {
+            CompressionMethod::Stored
+        } else {
+            CompressionMethod::Deflated
+        };
+        let opts = SimpleFileOptions::default().compression_method(method);
+        if name.ends_with('/') {
+            writer.add_directory(*name, opts).unwrap();
+        } else if *name == "link" {
+            writer.add_symlink("link", "../outside", opts).unwrap();
+        } else {
+            writer.start_file(*name, opts).unwrap();
+            write!(writer, "payload-{i}").unwrap();
+        }
+    }
+    writer.finish().unwrap();
+}
+
+fn cli(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_zip-list"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn ok(dir: &Path, args: &[&str]) -> String {
+    let out = cli(dir, args);
+    assert!(
+        out.status.success(),
+        "{:?}: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn encoding_before_or_after_extract_has_the_same_effect() {
+    let tmp = sandbox();
+    let root = tmp.path();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/ambiguous_gbk.zip");
+    fs::copy(src, root.join("sample.zip")).unwrap();
+    let before = ok(
+        root,
+        &["--encoding", "gbk", "extract", "sample.zip", "--dry-run"],
+    );
+    let after = ok(
+        root,
+        &["extract", "sample.zip", "--encoding", "gbk", "--dry-run"],
+    );
+    assert_eq!(before, after);
+    assert!(before.contains("漏.txt"));
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[test]
+fn empty_and_metadata_only_archives_create_nothing() {
+    let tmp = sandbox();
+    let root = tmp.path();
+    for names in [&[][..], &["__MACOSX/a", ".DS_Store"][..]] {
+        make(root, names);
+        let result = ok(root, &["extract", "示例.zip", "-d", "output"]);
+        assert!(result.contains("0 个条目"));
+        assert!(!root.join("output").exists());
+    }
+}
+
+#[test]
+fn duplicate_names_do_not_silently_replace_each_other() {
+    let tmp = sandbox();
+    let root = tmp.path();
+    make(root, &["first.txt", "other.txt"]);
+    let path = root.join("示例.zip");
+    let mut data = fs::read(&path).unwrap();
+    while let Some(offset) = data.windows(9).position(|s| s == b"other.txt") {
+        data[offset..offset + 9].copy_from_slice(b"first.txt");
+    }
+    fs::write(path, data).unwrap();
+    assert_eq!(ok(root, &["示例.zip"]).matches("first.txt").count(), 2);
+    assert!(!cli(root, &["extract", "示例.zip"]).status.success());
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[test]
+fn explicit_root_and_child_are_extracted_once() {
+    let tmp = sandbox();
+    let root = tmp.path();
+    make(root, &["project/", "project/data.txt", "project/empty/"]);
+    ok(root, &["extract", "示例.zip", "--dir", "a/b"]);
+    assert_eq!(
+        fs::read(root.join("a/b/project/data.txt")).unwrap(),
+        b"payload-1"
+    );
+    assert!(root.join("a/b/project/empty").is_dir());
+}
+
+#[test]
+fn preview_matches_real_stored_and_deflated_files() {
+    let tmp = sandbox();
+    let root = tmp.path();
+    make(
+        root,
+        &[
+            "照片.jpg",
+            "资料/说明.txt",
+            "空目录/",
+            "__MACOSX/junk",
+            "._照片.jpg",
+            "资料/.DS_Store",
+        ],
+    );
+    let original = fs::read(root.join("示例.zip")).unwrap();
+    let plan = ok(root, &["extract", "示例.zip", "--dry-run", "-d", "out"]);
+    assert!(!root.join("out").exists());
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    assert!(
+        plan.contains("18 字节") && plan.contains("跳过 3"),
+        "{plan}"
+    );
+    let result = ok(root, &["extract", "示例.zip", "-d", "out"]);
+    assert_eq!(
+        plan.lines().skip(2).collect::<Vec<_>>(),
+        result.lines().skip(2).collect::<Vec<_>>()
+    );
+    let folder = root.join("out/示例");
+    assert_eq!(fs::read(folder.join("照片.jpg")).unwrap(), b"payload-0");
+    assert_eq!(
+        fs::read(folder.join("资料/说明.txt")).unwrap(),
+        b"payload-1"
+    );
+    assert!(folder.join("空目录").is_dir());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
+    assert_eq!(fs::read_dir(folder.join("资料")).unwrap().count(), 1);
+    assert_eq!(original, fs::read(root.join("示例.zip")).unwrap());
+}
+
+#[test]
+fn one_root_and_existing_folder_are_never_merged() {
+    let tmp = sandbox();
+    let root = tmp.path();
+    make(root, &["照片/a", "照片/b", ".DS_Store"]);
+    ok(root, &["extract", "示例.zip"]);
+    fs::write(root.join("照片/a"), b"original").unwrap();
+    ok(root, &["extract", "示例.zip"]);
+    assert_eq!(fs::read(root.join("照片/a")).unwrap(), b"original");
+    assert_eq!(fs::read(root.join("照片 (1)/a")).unwrap(), b"payload-0");
+    assert!(!root.join("示例").exists());
+}
+
+#[test]
+fn list_and_single_file_keep_existing_content() {
+    let tmp = sandbox();
+    let root = tmp.path();
+    make(root, &["file.txt"]);
+    assert_eq!(ok(root, &["示例.zip"]), ok(root, &["list", "示例.zip"]));
+    assert!(!root.join("file.txt").exists());
+    fs::write(root.join("file.txt"), b"mine").unwrap();
+    ok(root, &["extract", "示例.zip"]);
+    assert_eq!(fs::read(root.join("file.txt")).unwrap(), b"mine");
+    assert_eq!(fs::read(root.join("file (1).txt")).unwrap(), b"payload-0");
+}
+
+#[test]
+fn decoded_names_drive_real_output() {
+    let tmp = sandbox();
+    let root = tmp.path();
+    for (key, name) in [
+        ("short_gbk", "图片.jpg"),
+        ("central_only", "仅中央目录.txt"),
+        ("ambiguous_gbk", "漏.txt"),
+    ] {
+        let src =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tests/corpus/{key}.zip"));
+        fs::copy(src, root.join("示例.zip")).unwrap();
+        let mut args = vec!["extract", "示例.zip"];
+        if key == "ambiguous_gbk" {
+            args.extend(["--encoding", "gbk"]);
+        }
+        ok(root, &args);
+        assert!(root.join(name).is_file(), "{key}");
+    }
+}
+
+#[test]
+fn unsafe_entries_rejected_before_writing() {
+    for bad in [
+        "../outside",
+        "..\\outside",
+        "/absolute",
+        "C:\\escape",
+        "link",
+        "ok/file",
+    ] {
+        let tmp = sandbox();
+        let root = tmp.path();
+        make(root, &["ok", bad]);
+        for dry in [true, false] {
+            let mut args = vec!["extract", "示例.zip", "-d", "out"];
+            if dry {
+                args.push("--dry-run");
+            }
+            let output = cli(root, &args);
+            assert!(!output.status.success(), "{bad:?}");
+            assert_eq!(fs::read_dir(root).unwrap().count(), 1, "{bad:?}");
+        }
+    }
+}
+
+#[test]
+fn failed_crc_leaves_no_partial_tree() {
+    let tmp = sandbox();
+    let root = tmp.path();
+    make(root, &["one", "two", "three"]);
+    let path = root.join("示例.zip");
+    let mut data = fs::read(&path).unwrap();
+    let pos = data.windows(9).position(|b| b == b"payload-2").unwrap();
+    data[pos] ^= 1;
+    fs::write(path, data).unwrap();
+    assert!(!cli(root, &["extract", "示例.zip"]).status.success());
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn destination_symlink_cannot_redirect_writes() {
+    let tmp = sandbox();
+    let root = tmp.path();
+    make(root, &["file"]);
+    fs::create_dir(root.join("outside")).unwrap();
+    std::os::unix::fs::symlink("outside", root.join("redirect")).unwrap();
+    assert!(
+        !cli(root, &["extract", "示例.zip", "-d", "redirect/sub"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read_dir(root.join("outside")).unwrap().count(), 0);
+}

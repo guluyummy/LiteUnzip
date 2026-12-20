@@ -1,9 +1,13 @@
 [package]
 name = "zip-list"
-version = "0.3.0"
+version = "0.5.0"
 edition = "2024"
 
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 zip-names = { path = "../core" }
+
+[dev-dependencies]
+tempfile = "3"
+zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

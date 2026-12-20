@@ -1,4 +1,7 @@
+mod extract;
 mod scoring;
+
+pub use extract::{ExtractionPlan, extract_zip};
 
 use anyhow::{Context, Result, ensure};
 use encoding_rs::{Encoding, UTF_8};
