@@ -1,0 +1,17 @@
+ascii	-	notes.txt
+utf8	-	中文目录/旅行🌏.txt
+utf8_unmarked	utf-8	无标记的中文文件名.txt
+gbk	gbk	简体中文资料/使用说明书.txt
+gb18030	gb18030	中文扩展字符𠀀.txt
+big5	big5	繁體中文資料夾/測試報告.txt
+sjis	shift_jis	日本語のファイル名と説明書.txt
+short_gbk	gbk	图片.jpg
+unicode_path	-	真实名称🌸.txt
+central_only	-	仅中央目录.txt
+flag_first	-	优先.txt
+mixed	gbk	中文测试文件及说明.txt	旅行🌏.txt	旧档案.txt	图片.jpg
+duplicates	-	甲	乙
+bad_crc	gbk	中文文件原始名称.txt
+bad_version	gbk	中文文件原始名称.txt
+bad_invalid	gbk	中文文件原始名称.txt
+bad_short	gbk	中文文件原始名称.txt

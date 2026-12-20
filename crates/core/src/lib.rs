@@ -1,13 +1,14 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use encoding_rs::UTF_8;
-use std::io::{Read, Seek, SeekFrom};
+use encoding_rs::{Encoding, UTF_8};
+use std::io::{Read, Seek};
 use std::{fs::File, io::BufReader, path::Path};
-use zip::{ExtraField, ZipArchive};
+use zip::{ExtraField, ZipArchive, unstable::read::ZipIterable};
 
 const UTF8_FLAG: u16 = 1 << 11;
 
 pub struct Listing {
+    /// Canonical encoding used for names without a UTF-8 declaration.
     pub encoding: &'static str,
     pub names: Vec<String>,
 }
@@ -18,9 +19,13 @@ struct Entry {
 }
 
 pub fn list_zip(path: impl AsRef<Path>) -> Result<Listing> {
+    list_zip_with_encoding(path, None)
+}
+
+pub fn list_zip_with_encoding(path: impl AsRef<Path>, encoding: Option<&str>) -> Result<Listing> {
     let path = path.as_ref();
     let file = File::open(path).with_context(|| format!("无法打开 {}", path.display()))?;
-    list_names(BufReader::new(file))
+    list_names_with_encoding(BufReader::new(file), encoding)
         .with_context(|| format!("无法读取 ZIP 文件 {}", path.display()))
 }
 
@@ -33,36 +38,55 @@ fn gbk_to_utf8() {
     );
 }
 
-fn decode_name(raw: &[u8], encoding: &'static encoding_rs::Encoding) -> String {
+fn decode_name(raw: &[u8], encoding: &'static Encoding) -> String {
     encoding.decode_without_bom_handling(raw).0.into_owned()
 }
 
 pub fn list_names<R: Read + Seek>(reader: R) -> Result<Listing> {
-    let entries = read_entries(ZipArchive::new(reader)?)?;
-    let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
-    // Consecutive feeds form a single sample without copying all names again.
-    for entry in entries.iter().filter(|entry| !entry.utf8) {
-        detector.feed(&entry.raw, false);
-    }
-    detector.feed(&[], true);
-    let detected = detector.guess(None, Utf8Detection::Allow);
+    list_names_with_encoding(reader, None)
+}
+
+/// Use an encoding_rs label or detect one encoding across all undeclared names.
+/// The UTF-8 flag takes precedence over a valid central-directory Unicode Path.
+pub fn list_names_with_encoding<R: Read + Seek>(
+    reader: R,
+    encoding: Option<&str>,
+) -> Result<Listing> {
+    let manual = encoding
+        .map(|label| {
+            Encoding::for_label_no_replacement(label.as_bytes())
+                .with_context(|| format!("未知或不支持的编码标签 (--encoding)：{label:?}"))
+        })
+        .transpose()?;
+    let entries = read_entries(reader)?;
+    let fallback = manual.unwrap_or_else(|| {
+        let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
+        // Consecutive feeds form a single sample without copying all names again.
+        for entry in entries.iter().filter(|entry| !entry.utf8) {
+            detector.feed(&entry.raw, false);
+        }
+        detector.feed(&[], true);
+        detector.guess(None, Utf8Detection::Allow)
+    });
     let names = entries
         .into_iter()
         .map(|entry| {
-            let encoding = if entry.utf8 { UTF_8 } else { detected };
+            let encoding = if entry.utf8 { UTF_8 } else { fallback };
             decode_name(&entry.raw, encoding)
         })
         .collect();
     Ok(Listing {
-        encoding: detected.name(),
+        encoding: fallback.name(),
         names,
     })
 }
 
-fn read_entries<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Vec<Entry>> {
-    let mut entries = Vec::with_capacity(archive.len());
+fn read_entries<R: Read + Seek>(mut reader: R) -> Result<Vec<Entry>> {
     // zip coalesces duplicates and may replace both name and flags for Unicode Path.
-    if !archive.has_duplicate_names() {
+    if let Ok(mut archive) = ZipArchive::new(&mut reader)
+        && !archive.has_duplicate_names()
+    {
+        let mut entries = Vec::with_capacity(archive.len());
         for i in 0..archive.len() {
             let file = archive.by_index_raw(i)?;
             if file
@@ -80,26 +104,51 @@ fn read_entries<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Vec<Entry>
             return Ok(entries);
         }
     }
-    entries.clear();
-    let start = archive.central_directory_start();
-    let mut reader = archive.into_inner();
-    reader.seek(SeekFrom::Start(start))?;
-    loop {
+    read_directory(reader)
+}
+
+fn read_directory<R: Read + Seek>(reader: R) -> Result<Vec<Entry>> {
+    // A short 0x7075 can fail ZipArchive::new. ZipIterable locates the directory
+    // (including ZIP64) and files() seeks to its start before parsing any fields.
+    let mut archive = ZipIterable::try_new(reader, Default::default())?;
+    let files = archive.files()?;
+    let count = files.len();
+    let reader = files.reader_mut();
+    let mut entries = Vec::new();
+    let mut extra = Vec::new();
+    for _ in 0..count {
         let mut header = [0; 46];
-        reader.read_exact(&mut header[..4])?;
-        if &header[..4] != b"PK\x01\x02" {
-            break;
-        }
-        reader.read_exact(&mut header[4..])?;
+        reader.read_exact(&mut header)?;
+        ensure!(&header[..4] == b"PK\x01\x02", "无效的 ZIP 中央目录条目");
         let field = |offset: usize| u16::from_le_bytes([header[offset], header[offset + 1]]);
         let mut raw = vec![0; usize::from(field(28))];
         reader.read_exact(&mut raw)?;
-        entries.push(Entry {
-            raw,
-            utf8: field(8) & UTF8_FLAG != 0,
-        });
-        let extra_and_comment = i64::from(field(30)) + i64::from(field(32));
-        reader.seek_relative(extra_and_comment)?;
+        extra.resize(usize::from(field(30)), 0);
+        reader.read_exact(&mut extra)?;
+        reader.seek_relative(i64::from(field(32)))?;
+        let mut utf8 = field(8) & UTF8_FLAG != 0;
+        if !utf8 && let Some(path) = unicode_path(&extra, &raw) {
+            raw = path.to_vec();
+            utf8 = true;
+        }
+        entries.push(Entry { raw, utf8 });
     }
     Ok(entries)
+}
+
+fn unicode_path<'a>(mut extra: &'a [u8], raw: &[u8]) -> Option<&'a [u8]> {
+    while let [id0, id1, len0, len1, rest @ ..] = extra {
+        let len = usize::from(u16::from_le_bytes([*len0, *len1]));
+        let (data, next) = rest.split_at_checked(len)?;
+        if u16::from_le_bytes([*id0, *id1]) == 0x7075
+            && let [1, crc @ ..] = data
+            && let Some((expected, path)) = crc.split_at_checked(4)
+            && expected == crc32fast::hash(raw).to_le_bytes()
+            && std::str::from_utf8(path).is_ok()
+        {
+            return Some(path);
+        }
+        extra = next;
+    }
+    None
 }
