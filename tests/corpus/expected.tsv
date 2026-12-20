@@ -15,3 +15,18 @@ bad_crc	gbk	中文文件原始名称.txt
 bad_version	gbk	中文文件原始名称.txt
 bad_invalid	gbk	中文文件原始名称.txt
 bad_short	gbk	中文文件原始名称.txt
+short_drawing	gbk	图纸.dwg
+short_notice	gbk	通知.pdf
+short_study	gbk	学习.txt
+short_novel	gbk	小说.epub
+short_greek	utf-8	φως.txt
+short_cyrillic	utf-8	дом.txt
+short_docs	gbk	文档.pdf
+short_album	gbk	相册/	相册/照片.jpg
+short_big5	big5	資料.txt
+short_kana	shift_jis	さくら.jpg
+short_utf8	utf-8	图片.jpg
+short_accent	utf-8	café.txt
+short_emoji	utf-8	🌏.txt
+ambiguous_utf8	utf-8	©.txt
+ambiguous_gbk	gbk	漏.txt

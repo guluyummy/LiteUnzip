@@ -56,6 +56,25 @@ cases = {
 for fault in ('crc', 'version', 'invalid', 'short'):
     cases['bad_' + fault] = ('gbk', [entry('中文文件原始名称.txt', 'gbk', unicode='错误名称', fault=fault)])
 
+cases.update({
+    'short_drawing': ('gbk', [entry('图纸.dwg', 'gbk')]),
+    'short_notice': ('gbk', [entry('通知.pdf', 'gbk')]),
+    'short_study': ('gbk', [entry('学习.txt', 'gbk')]),
+    'short_novel': ('gbk', [entry('小说.epub', 'gbk')]),
+    'short_greek': ('utf-8', [entry('φως.txt')]),
+    'short_cyrillic': ('utf-8', [entry('дом.txt')]),
+    'short_docs': ('gbk', [entry('文档.pdf', 'gbk')]),
+    'short_album': ('gbk', [entry('相册/', 'gbk'), entry('相册/照片.jpg', 'gbk')]),
+    'short_big5': ('big5', [entry('資料.txt', 'big5')]),
+    'short_kana': ('shift_jis', [entry('さくら.jpg', 'shift_jis')]),
+    'short_utf8': ('utf-8', [entry('图片.jpg')]),
+    'short_accent': ('utf-8', [entry('café.txt')]),
+    'short_emoji': ('utf-8', [entry('🌏.txt')]),
+    # Identical raw bytes C2 A9, different intended readings. No guess can satisfy both.
+    'ambiguous_utf8': ('utf-8', [entry('©.txt')]),
+    'ambiguous_gbk': ('gbk', [entry('漏.txt', 'gbk')]),
+})
+
 if __name__ == '__main__':
     rows = []
     for key, (codec, entries) in cases.items():

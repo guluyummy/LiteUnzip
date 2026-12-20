@@ -17,6 +17,13 @@ struct Args {
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let listing = zip_names::list_zip_with_encoding(args.archive, args.encoding.as_deref())?;
+    if !listing.ambiguous.is_empty() {
+        eprintln!(
+            "文件名编码有歧义，暂用 {}。候选编码为 {}。可用 --encoding <编码> 手动切换。",
+            listing.encoding,
+            listing.ambiguous.join("、")
+        );
+    }
     let mut output = io::stdout().lock();
     let label = if args.encoding.is_some() {
         "指定编码"

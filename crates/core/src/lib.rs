@@ -1,5 +1,6 @@
+mod scoring;
+
 use anyhow::{Context, Result, ensure};
-use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{Encoding, UTF_8};
 use std::io::{Read, Seek};
 use std::{fs::File, io::BufReader, path::Path};
@@ -10,6 +11,8 @@ const UTF8_FLAG: u16 = 1 << 11;
 pub struct Listing {
     /// Canonical encoding used for names without a UTF-8 declaration.
     pub encoding: &'static str,
+    /// Winner first, followed by close alternatives. Empty for a clear or manual choice.
+    pub ambiguous: Vec<&'static str>,
     pub names: Vec<String>,
 }
 
@@ -59,15 +62,10 @@ pub fn list_names_with_encoding<R: Read + Seek>(
         })
         .transpose()?;
     let entries = read_entries(reader)?;
-    let fallback = manual.unwrap_or_else(|| {
-        let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
-        // Consecutive feeds form a single sample without copying all names again.
-        for entry in entries.iter().filter(|entry| !entry.utf8) {
-            detector.feed(&entry.raw, false);
-        }
-        detector.feed(&[], true);
-        detector.guess(None, Utf8Detection::Allow)
-    });
+    let (fallback, ambiguous) = match manual {
+        Some(encoding) => (encoding, Vec::new()),
+        None => scoring::detect(entries.iter().filter(|e| !e.utf8).map(|e| e.raw.as_slice())),
+    };
     let names = entries
         .into_iter()
         .map(|entry| {
@@ -77,6 +75,7 @@ pub fn list_names_with_encoding<R: Read + Seek>(
         .collect();
     Ok(Listing {
         encoding: fallback.name(),
+        ambiguous,
         names,
     })
 }
