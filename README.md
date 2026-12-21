@@ -1,6 +1,33 @@
-# zip-list v0.5.1
+# zip-list v0.6.0
 
-直接传 ZIP 路径或使用 `list` 只列出修复后的名称，保留中央目录顺序和重名条目。只有 `extract` 在未指定 `--dry-run` 时才会写入解压结果。源 ZIP 保持不变。
+按文件内容识别 ZIP 和 7z。直接传压缩包路径或使用 `list` 只列出名称。只有 `extract` 在未指定 `--dry-run` 时才会写入解压结果。源压缩包保持不变。
+
+## 7z 快速使用
+
+```sh
+cargo run -- list 资料.7z
+cargo run -- extract 资料.7z --dry-run -d output
+cargo run -- extract 资料.7z --progress -d output
+```
+
+7z 由纯 Rust 的 `sevenz-rust2` 读取，运行时不调用外部程序。原生名称使用 UTF-16LE，保留中文和 emoji。`--encoding` 仅用于 ZIP。固实压缩包内的文件共享数据块，即使跳过中间的元数据文件，也需要按顺序解码以获取后续内容。
+
+## 核心库接口
+
+`zip_names::detect_format` 识别 `ArchiveFormat::Zip` 或 `ArchiveFormat::SevenZ`。`list_archive` 统一列出名称，`extract_archive` 以 `ExtractOptions` 接收预览、密码和资源限制。回调接收已处理字节数和总字节数，返回 `false` 请求取消。原有 ZIP 专用函数继续可用。
+
+```rust
+use std::path::Path;
+use zip_names::{ExtractOptions, extract_archive, list_archive};
+
+fn preview(path: &Path) -> anyhow::Result<()> {
+    let listing = list_archive(path, None)?;
+    let options = ExtractOptions { dry_run: true, ..Default::default() };
+    let plan = extract_archive(path, Path::new("output"), &options, |_, _| true)?;
+    println!("{} 个条目，预计输出 {} 字节", listing.names.len(), plan.total_bytes);
+    Ok(())
+}
+```
 
 ## 预览和解压
 
@@ -12,7 +39,7 @@ cargo run -- extract tests/corpus/ambiguous_gbk.zip --encoding gbk -d target/dem
 cargo run -- extract --help
 ```
 
-`-d` 或 `--dir` 指定输出父目录，省略时使用 ZIP 所在目录。`--dry-run` 预览条目数、声明的解压字节数、跳过的元数据数量和每个输出路径，不创建目录，不读取文件内容做 CRC 校验。实际执行会重新检查目标位置。如果磁盘状态有变化，最终路径可能与上次预览不同。
+`-d` 或 `--dir` 指定输出父目录，省略时使用压缩包所在目录。`--dry-run` 预览条目数、声明的解压字节数、跳过的元数据数量和每个输出路径，不创建目录，不读取文件内容做 CRC 校验。实际执行会重新检查目标位置。如果磁盘状态有变化，最终路径可能与上次预览不同。
 
 | 包内结构 | 输出方式 |
 |---|---|
@@ -31,7 +58,7 @@ cargo run -- extract archive.zip --password -d output
 cargo run -- extract archive.zip --max-bytes 2GiB --max-entries 5000 --progress
 ```
 
-- `--password` 在终端隐藏输入，参数后不跟密码。自动化可用 `--password-stdin` 从管道读一行，保留空格，去掉行尾 LF 或 CRLF。两种方式只能选一种。一个包内共用一个密码。预览跳过密码输入，也不验证密码。
+- `--password` 在终端隐藏输入，参数后不跟密码。自动化可用 `--password-stdin` 从管道读一行，保留空格，去掉行尾 LF 或 CRLF。两种方式只能选一种。一个包内共用一个密码。ZIP 预览跳过密码输入。7z 文件头也可以加密，此时请用 `cargo run -- extract 资料.7z --dry-run --password` 查看路径，普通 `list` 无法读取加密头。7z 密码输入使用 UTF-8。预览不会验证文件内容。
 - 终端默认向标准错误显示按字节计算的进度。用 `--progress` 在重定向时强制显示，用 `--no-progress` 关闭。进度达到 100% 只代表数据传输完成，请以命令退出状态确认是否发布成功。
 - 解压过程中按 Ctrl+C 请求取消。程序在下一次检查时停止，并尝试清理暂存文件。此时退出码为 130。完成发布后无法撤销。
 - `--max-bytes` 使用非负整数，单位可省略（字节）或指定 `B`、`KiB`、`MiB`、`GiB`。`--max-entries` 统计所有条目，包括被过滤的元数据。两项限制均只影响本次运行。
@@ -39,8 +66,9 @@ cargo run -- extract archive.zip --max-bytes 2GiB --max-entries 5000 --progress
 ### 安全边界
 
 - 预览和解压目前面向 macOS 与 Linux，支持 Stored 和 Deflate ZIP，包含使用 WinZip AES 或传统 ZipCrypto 加密的条目。默认最多 100,000 个条目，中央目录起点到 ZIP 末尾最多 64 MiB，保留条目的声明解压总量默认不超过 8 GiB。路径最多 128 层、4096 字节，单段最多 255 字节，文件系统可能有更严格的限制。
+- 7z 支持常见 LZMA/LZMA2 固实和非固实包、Copy 及 AES 加密。文件头解析和各解码字典或模型的内存预算分别为 128 MiB，进程总内存可能更高。仅包含被过滤数据流的独立块会直接跳过，无需为该块输入密码，也不校验其内容。共享固实块中必须解码的元数据仍计入 `--max-bytes`，预览和进度只统计实际输出。暂不支持分卷及依赖未启用编码器的 7z 包。
 - 输出路径使用 `/` 分隔。为避免平台差异，包含反斜杠或冒号的路径会拒绝。输出父目录不允许通过符号链接跳转。macOS 上遇到系统目录链接，请改用真实路径。
-- 先在输出父目录中暂存，读取完毕并通过长度与 CRC 检查后才发布。正常报错时会尝试清理暂存内容和新建的空父目录，强制终止或断电可能留下暂存目录。预览不会预留输出名称或检查实际可用磁盘空间。
+- 先在输出父目录中暂存，完整读取并在格式提供相应校验信息时完成长度和校验检查后才发布。ZIP 和 7z 的条目若全部被过滤，程序不创建输出目录，也不读取或校验条目内容。正常报错时会尝试清理暂存内容和新建的空父目录，强制终止或断电可能留下暂存目录。预览不会预留输出名称或检查实际可用磁盘空间。
 
 ## 从工作区根目录运行
 

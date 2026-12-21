@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
-/// 查看 ZIP 文件名、预览输出路径或安全解压。直接传 ZIP 路径只会列出名称。
+/// 列出 ZIP 或 7z 文件名、预览路径或安全解压。直接传路径只列出名称。
 #[derive(Parser)]
 #[command(
     version,
@@ -18,10 +18,10 @@ static CANCELLED: AtomicBool = AtomicBool::new(false);
     subcommand_precedence_over_arg = true
 )]
 struct Args {
-    /// ZIP 文件路径（只读列表）
+    /// ZIP 或 7z 文件路径（只读列表）
     #[arg(required = true)]
     archive: Option<PathBuf>,
-    /// 指定未声明编码的文件名所用的编码（如 GBK、Big5、Shift_JIS）
+    /// 指定 ZIP 中未声明编码的文件名所用的编码（如 GBK、Big5、Shift_JIS）
     #[arg(long, global = true)]
     encoding: Option<String>,
     #[command(subcommand)]
@@ -32,7 +32,7 @@ struct Args {
 enum Command {
     /// 列出修复后的名称，不写文件
     List { archive: PathBuf },
-    /// 智能解压，默认输出到 ZIP 所在目录
+    /// 智能解压，默认输出到压缩包所在目录
     Extract {
         archive: PathBuf,
         /// 输出父目录
@@ -48,7 +48,7 @@ enum Command {
 
 #[derive(clap::Args)]
 struct Settings {
-    /// 在终端隐藏输入 ZIP 密码，不接受命令行明文
+    /// 在终端隐藏输入压缩包密码，不接受命令行明文
     #[arg(long, conflicts_with = "password_stdin")]
     password: bool,
     /// 从管道或重定向的标准输入读取一行密码
@@ -88,7 +88,7 @@ fn parse_size(value: &str) -> Result<u64, String> {
 fn read_password(settings: &Settings) -> anyhow::Result<Option<Zeroizing<Vec<u8>>>> {
     if settings.password {
         return Ok(Some(Zeroizing::new(
-            rpassword::prompt_password("ZIP 密码：")?.into_bytes(),
+            rpassword::prompt_password("压缩包密码：")?.into_bytes(),
         )));
     }
     if !settings.password_stdin {
@@ -127,7 +127,9 @@ fn report(
             ambiguous.join("、")
         );
     }
-    let label = if manual {
+    let label = if encoding == "UTF-16LE" && !manual {
+        "文件名编码"
+    } else if manual {
         "指定编码"
     } else {
         "检测编码"
@@ -156,11 +158,11 @@ fn run() -> anyhow::Result<()> {
     let command = match (args.archive, args.command) {
         (Some(archive), None) => Command::List { archive },
         (None, Some(command)) => command,
-        _ => anyhow::bail!("请指定一个 ZIP 文件，子命令应放在文件路径前"),
+        _ => anyhow::bail!("请指定一个 ZIP 或 7z 文件，子命令应放在文件路径前"),
     };
     match command {
         Command::List { archive } => {
-            let listing = zip_names::list_zip_with_encoding(archive, encoding)?;
+            let listing = zip_names::list_archive(&archive, encoding)?;
             report(
                 &mut out,
                 listing.encoding,
@@ -182,10 +184,15 @@ fn run() -> anyhow::Result<()> {
                 .or_else(|| archive.parent())
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
-            let password = if dry_run {
-                None
-            } else {
+            // ZIP previews never need a password. 7z can also encrypt the index.
+            let request_password = settings.password || settings.password_stdin;
+            let password = if request_password
+                && (!dry_run
+                    || zip_names::detect_format(&archive)? == zip_names::ArchiveFormat::SevenZ)
+            {
                 read_password(&settings)?
+            } else {
+                None
             };
             let defaults = ExtractOptions::default();
             let options = ExtractOptions {
@@ -201,7 +208,7 @@ fn run() -> anyhow::Result<()> {
             let mut last = None::<Instant>;
             let mut prior = None;
             let result =
-                zip_names::extract_with_options(&archive, destination, &options, |done, total| {
+                zip_names::extract_archive(&archive, destination, &options, |done, total| {
                     if CANCELLED.load(Ordering::Relaxed) {
                         return false;
                     }
@@ -231,7 +238,7 @@ fn run() -> anyhow::Result<()> {
                     "加密条目：{}{}",
                     plan.encrypted,
                     if dry_run {
-                        "（预览未验证密码，解压请使用 --password）"
+                        "（预览未校验文件内容，解压请使用 --password）"
                     } else {
                         ""
                     }

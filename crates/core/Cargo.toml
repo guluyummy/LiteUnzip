@@ -1,6 +1,6 @@
 [package]
 name = "zip-names"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 
 [dependencies]
@@ -13,5 +13,8 @@ zip = { version = "=9.10.0", default-features = false, features = ["deflate-flat
 getrandom = "0.4"
 rustix = { version = "1", features = ["fs"] }
 
+sevenz-rust2 = { version = "0.29", default-features = false, features = ["aes256", "ppmd", "deflate"] }
+
 [dev-dependencies]
+sevenz-rust2 = { version = "0.29", default-features = false, features = ["compress"] }
 tempfile = "3"

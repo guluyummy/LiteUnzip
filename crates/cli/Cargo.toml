@@ -1,6 +1,6 @@
 [package]
 name = "zip-list"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 
 [dependencies]
@@ -12,5 +12,6 @@ clap = { version = "4", features = ["derive"] }
 zip-names = { path = "../core" }
 
 [dev-dependencies]
+sevenz-rust2 = { version = "0.29", default-features = false, features = ["compress"] }
 tempfile = "3"
 zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

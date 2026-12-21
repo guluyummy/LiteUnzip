@@ -1,5 +1,6 @@
-use crate::list_names_with_encoding;
+use crate::{ArchiveFormat, Listing, identify, list_names_with_encoding};
 use anyhow::{Context, Result, ensure};
+use sevenz_rust2::{Archive, BlockDecoder, Password};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, Write};
@@ -16,7 +17,7 @@ mod tests;
 pub struct ExtractionPlan {
     pub encoding: &'static str,
     pub ambiguous: Vec<&'static str>,
-    /// Retained central-directory entries, relative to the output directory.
+    /// Retained archive entries, relative to the output directory.
     pub paths: Vec<PathBuf>,
     pub skipped: usize,
     /// Number of retained encrypted entries.
@@ -24,8 +25,24 @@ pub struct ExtractionPlan {
     pub total_bytes: u64,
 }
 
+mod seven;
+mod zip_backend;
+use seven::Seven;
+pub(crate) use seven::list_seven;
+use zip_backend::Zip;
+type Check<'a> = dyn FnMut(u64, u64) -> Result<()> + 'a;
+
+struct Metadata {
+    size: u64,
+    encrypted: bool,
+    attributes: u32,
+    dangerous: bool,
+    directory: bool,
+}
 struct Item {
-    entry: OwnedZipFileEntry,
+    output: Option<usize>,
+    size: u64,
+    encrypted: bool,
     directory: bool,
 }
 
@@ -79,7 +96,32 @@ pub fn extract_with_options(
     path: &Path,
     destination: &Path,
     options: &ExtractOptions<'_>,
+    progress: impl FnMut(u64, u64) -> bool,
+) -> Result<ExtractionPlan> {
+    run(path, destination, options, progress, true)
+}
+
+/// Like extract_with_options, with format detection and support for 7z.
+/// Encrypted 7z headers require a UTF-8 password even for preview.
+pub fn extract_archive(
+    path: &Path,
+    destination: &Path,
+    options: &ExtractOptions<'_>,
+    progress: impl FnMut(u64, u64) -> bool,
+) -> Result<ExtractionPlan> {
+    run(path, destination, options, progress, false)
+}
+
+enum Backend {
+    Zip(Zip),
+    Seven(Box<Seven>),
+}
+fn run(
+    path: &Path,
+    destination: &Path,
+    options: &ExtractOptions<'_>,
     mut progress: impl FnMut(u64, u64) -> bool,
+    zip_only: bool,
 ) -> Result<ExtractionPlan> {
     #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
     anyhow::bail!("当前平台不支持安全发布");
@@ -91,28 +133,22 @@ pub fn extract_with_options(
         };
         check(0, 0)?;
         let mut reader = BufReader::new(File::open(path)?);
-        let mut archive = ZipIterable::try_new(&mut reader, Default::default())?;
-        ensure!(archive.len() <= options.max_entries, "ZIP 条目过多");
-        let central = archive.files()?.reader_mut();
-        let start = central.stream_position()?;
-        ensure!(
-            central
-                .get_ref()
-                .metadata()?
-                .len()
-                .checked_sub(start)
-                .is_some_and(|n| n <= 64 << 20),
-            "中央目录越界或超过 64 MiB"
-        );
-        let mut entries = Vec::new();
-        for entry in archive.files()? {
-            check(0, 0)?;
-            entries.push(OwnedZipFileEntry::from(entry?));
-        }
-        check(0, 0)?;
-        reader.rewind()?;
-        let listing = list_names_with_encoding(&mut reader, options.encoding)?;
-        ensure!(entries.len() == listing.names.len(), "ZIP 条目数量不一致");
+        let format = if zip_only {
+            ArchiveFormat::Zip
+        } else {
+            identify(&mut reader)?
+        };
+        let (mut backend, listing) = match format {
+            ArchiveFormat::Zip => {
+                let (zip, listing) = Zip::open(&mut reader, options, &mut check)?;
+                (Backend::Zip(zip), listing)
+            }
+            ArchiveFormat::SevenZ => {
+                let (seven, listing) = Seven::open(&mut reader, options)?;
+                (Backend::Seven(Box::new(seven)), listing)
+            }
+        };
+        let mut budget = options.max_bytes;
         let mut plan = ExtractionPlan {
             encoding: listing.encoding,
             ambiguous: listing.ambiguous,
@@ -123,17 +159,31 @@ pub fn extract_with_options(
         };
         let mut items = Vec::new();
         let mut seen = HashMap::new();
-        for (entry, name) in entries.into_iter().zip(listing.names) {
+        for (i, name) in listing.names.into_iter().enumerate() {
             check(0, 0)?;
             let relative = checked_path(&name)?;
-            let kind = (entry.external_attributes() >> 16) & 0o170000;
+            let Metadata {
+                size,
+                encrypted,
+                directory,
+                attributes,
+                dangerous,
+            } = match &backend {
+                Backend::Zip(z) => z.entry(i, &name),
+                Backend::Seven(z) => z.entry(i),
+            };
+            let kind = (attributes >> 16) & 0o170000;
             ensure!(
-                matches!(kind, 0 | 0o040000 | 0o100000) && !entry.is_symlink(),
+                !dangerous && attributes & 0x440 == 0 && matches!(kind, 0 | 0o040000 | 0o100000),
                 "不支持链接或特殊文件 {name:?}"
             );
-            let directory =
-                name.ends_with('/') || kind == 0o040000 || entry.external_attributes() & 0x10 != 0;
-            ensure!(!directory || entry.size() == 0, "目录含有数据 {name:?}");
+            ensure!(!directory || size == 0, "目录含有数据 {name:?}");
+            items.push(Item {
+                output: None,
+                size,
+                encrypted,
+                directory,
+            });
             if name
                 .split('/')
                 .any(|s| matches!(s, "__MACOSX" | ".DS_Store") || s.starts_with("._"))
@@ -141,48 +191,20 @@ pub fn extract_with_options(
                 plan.skipped += 1;
                 continue;
             }
-            let metadata = entry.get_metadata();
-            let aes = metadata.aes_settings();
-            ensure!(aes.is_none() || entry.encrypted(), "AES 加密标志不一致");
-            let overhead = if entry.encrypted() {
-                plan.encrypted += 1;
-                // ZipCrypto has a 12-byte header. AES uses salt, a 2-byte
-                // password verifier and a 10-byte authentication code.
-                aes.map_or(12, |(mode, _)| mode.salt_length() as u64 + 2 + 10)
-            } else {
-                0
-            };
-            let payload = entry
-                .compressed_size()
-                .checked_sub(overhead)
-                .context("加密条目长度不足")?;
-            match entry.compression() {
-                CompressionMethod::Stored => {
-                    ensure!(entry.size() == payload, "Stored 长度不一致")
-                }
-                CompressionMethod::Deflated => (),
-                _ => anyhow::bail!("不支持的压缩方式 {name:?}"),
+            if let Backend::Zip(z) = &backend {
+                z.validate(i, &name, &mut reader)?;
             }
-            // Validate the local header without opening an AES decryptor.
-            ensure!(
-                metadata
-                    .data_start(&mut reader)?
-                    .checked_add(entry.compressed_size())
-                    .is_some_and(|end| end <= start),
-                "数据越界 {name:?}"
-            );
-            ensure!(
-                entry.size() <= options.max_bytes - plan.total_bytes,
-                "解压总量超过限制（{} 字节）",
-                options.max_bytes
-            );
-            plan.total_bytes += entry.size();
+            budget = budget
+                .checked_sub(size)
+                .with_context(|| format!("解压总量超过限制（{} 字节）", options.max_bytes))?;
+            plan.total_bytes += size;
+            plan.encrypted += usize::from(encrypted);
+            items[i].output = Some(plan.paths.len());
             ensure!(
                 seen.insert(relative.clone(), directory).is_none(),
                 "重复路径 {name:?}"
             );
             plan.paths.push(relative);
-            items.push(Item { entry, directory });
         }
         for path in &plan.paths {
             check(0, 0)?;
@@ -193,18 +215,22 @@ pub fn extract_with_options(
         let Some(first) = plan.paths.first() else {
             return Ok(plan);
         };
+        if let Backend::Seven(seven) = &mut backend {
+            seven.select_blocks(&items, budget)?;
+        }
         let first_root = first.iter().next().unwrap();
         let wrap = plan.paths.iter().any(|p| !p.starts_with(first_root));
         let root = if wrap {
             checked_path(
                 path.file_stem()
                     .and_then(|s| s.to_str())
-                    .context("无效的 ZIP 文件名")?,
+                    .context("无效的压缩包文件名")?,
             )?
         } else {
             PathBuf::from(first_root)
         };
-        let single_file = !wrap && items.len() == 1 && !items[0].directory && first == &root;
+        let single_file =
+            !wrap && plan.paths.len() == 1 && seen.get(first) == Some(&false) && first == &root;
         let dest = output::destination(destination, false)?;
         let target = output::available(dest.dir.as_ref(), &root, single_file)?;
         for relative in &mut plan.paths {
@@ -235,50 +261,45 @@ pub fn extract_with_options(
             let mut stage = output::Stage::new(dest.dir.as_ref().context("目标目录不存在")?)?;
             let mut buffer = [0; 64 * 1024];
             let mut done = 0;
-            for (item, relative) in items.into_iter().zip(&plan.paths) {
+            let mut consume = |i: usize, body: &mut dyn Read| -> Result<()> {
                 check(done, plan.total_bytes)?;
-                let encrypted = item.entry.encrypted();
-                let read_error = || {
-                    if encrypted {
-                        "密码错误或加密数据损坏"
-                    } else {
-                        "读取 ZIP 条目失败"
+                let item = &items[i];
+                let relative = item.output.map(|j| &plan.paths[j]);
+                let mut file = match relative {
+                    Some(path) if item.directory => {
+                        stage.directory(path)?;
+                        None
                     }
-                };
-                let settings = ZipReadOptions::new()
-                    .password(options.password)
-                    .enforce_header_consistency(encrypted);
-                let mut body = item
-                    .entry
-                    .as_ref()
-                    .with_reader(&mut reader, settings)
-                    .with_context(read_error)?;
-                let mut file = if item.directory {
-                    stage.directory(relative)?;
-                    None
-                } else {
-                    Some(stage.file(relative)?)
+                    Some(path) => Some(stage.file(path)?),
+                    None => None,
                 };
                 let mut written = 0;
-                // Read through EOF even for empty entries: zip checks CRC/AES authentication there.
+                // Read through EOF, including zero-length entries, for CRC and authentication.
                 loop {
-                    let n = body.read(&mut buffer).with_context(read_error)?;
+                    let n = body.read(&mut buffer).context(if item.encrypted {
+                        "密码错误或加密数据损坏"
+                    } else {
+                        "读取压缩条目失败"
+                    })?;
                     if n == 0 {
                         break;
                     }
-                    ensure!(
-                        n as u64 <= item.entry.size() - written,
-                        "解压长度越界 {relative:?}"
-                    );
+                    ensure!(n as u64 <= item.size - written, "解压长度越界 {relative:?}");
                     if let Some(output) = &mut file {
                         output.write_all(&buffer[..n])?;
+                        done += n as u64;
                     }
                     written += n as u64;
-                    done += n as u64;
                     check(done, plan.total_bytes)?;
                 }
-                ensure!(written == item.entry.size(), "解压长度不符 {relative:?}");
-            }
+                ensure!(written == item.size, "解压长度不符 {relative:?}");
+                Ok(())
+            };
+            match backend {
+                Backend::Zip(z) => z.stream(&mut reader, options, &items, &mut consume)?,
+                Backend::Seven(z) => z.stream(&mut reader, &mut consume)?,
+            };
+            ensure!(done == plan.total_bytes, "解压总量不符");
             check(done, plan.total_bytes)?;
             stage.publish(&target)?;
         }

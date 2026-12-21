@@ -1,7 +1,9 @@
 mod extract;
 mod scoring;
 
-pub use extract::{ExtractOptions, ExtractionPlan, extract_with_options, extract_zip};
+pub use extract::{
+    ExtractOptions, ExtractionPlan, extract_archive, extract_with_options, extract_zip,
+};
 
 use anyhow::{Context, Result, ensure};
 use encoding_rs::{Encoding, UTF_8};
@@ -10,6 +12,42 @@ use std::{fs::File, io::BufReader, path::Path};
 use zip::{ExtraField, ZipArchive, unstable::read::ZipIterable};
 
 const UTF8_FLAG: u16 = 1 << 11;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveFormat {
+    Zip,
+    SevenZ,
+}
+
+fn identify(reader: &mut BufReader<File>) -> Result<ArchiveFormat> {
+    use std::io::BufRead;
+    let prefix = reader.fill_buf()?;
+    if prefix.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        return Ok(ArchiveFormat::SevenZ);
+    }
+    // Self-extracting ZIPs may have arbitrary bytes before the first local header.
+    if !matches!(
+        prefix.get(..4),
+        Some(b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08" | b"PK\x06\x06")
+    ) {
+        ZipIterable::try_new(&mut *reader, Default::default())
+            .context("无法识别的压缩格式，仅支持 ZIP 和 7z")?;
+        reader.rewind()?;
+    }
+    Ok(ArchiveFormat::Zip)
+}
+
+pub fn detect_format(path: &Path) -> Result<ArchiveFormat> {
+    identify(&mut BufReader::new(File::open(path)?))
+}
+
+pub fn list_archive(path: &Path, encoding: Option<&str>) -> Result<Listing> {
+    let mut reader = BufReader::new(File::open(path)?);
+    match identify(&mut reader)? {
+        ArchiveFormat::Zip => list_names_with_encoding(reader, encoding),
+        ArchiveFormat::SevenZ => extract::list_seven(&mut reader, encoding),
+    }
+}
 
 pub struct Listing {
     /// Canonical encoding used for names without a UTF-8 declaration.
