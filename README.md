@@ -1,4 +1,23 @@
-# zip-list v0.6.0
+# 轻解压 v0.7.0 · zip-list v0.6.0
+
+## macOS 桌面版
+
+桌面入口位于 `crates/gui`，用 eframe/egui 显示窗口，通过 `rfd` 打开系统文件和目录选择器。GUI 和 CLI 共用 `zip-names` 核心库。直接运行 `cargo run -- …` 仍会启动 CLI。开发和验收可在工作区根目录执行以下命令。
+
+```sh
+cargo run --locked -p zip-gui
+cargo run --locked -p zip-gui -- tests/corpus/ambiguous_gbk.zip
+cargo test --locked -p zip-gui
+```
+
+在 macOS 上运行 `sh crates/gui/package-macos.sh`，然后在 Finder 里双击 `target/release/轻解压.app`。此应用包面向本机构建，使用本地临时签名，未做 Apple 公证。`cargo clean` 会删除生成的应用包。
+
+1. 拖入一个 ZIP 或 7z，或点“选择文件”。默认解压到原包所在目录，可点“更改”另选。预览不会写文件。
+2. ZIP 有多个编码候选时，展开“文件名”下拉菜单切换。用第二条命令打开示例后，切换 GBK 可将 `©.txt` 改为 `漏.txt`。7z 使用原生 Unicode。
+3. 内容加密时在密码框输入密码。7z 若连文件名也加密，需要先点“解锁预览”。
+4. 点“智能解压”后查看进度。点“取消”或在解压中关闭窗口会请求停止，等待核心库完成清理。成功后列表显示实际落盘的相对路径。
+
+每次处理一个压缩包。界面使用系统中文字体，也可通过 `ZIP_GUI_FONT` 指定支持中文的 TTF、OTF 或 TTC 文件。若找不到合适字体，程序会提示配置字体并退出。
 
 按文件内容识别 ZIP 和 7z。直接传压缩包路径或使用 `list` 只列出名称。只有 `extract` 在未指定 `--dry-run` 时才会写入解压结果。源压缩包保持不变。
 

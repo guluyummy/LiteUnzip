@@ -32,7 +32,7 @@ impl Seven {
         let archive = Archive::read_with_memory_limit(reader, &password, MEMORY_KIB).map_err(
             |err| match err {
                 sevenz_rust2::Error::PasswordRequired => {
-                    anyhow::anyhow!("7z 加密文件头需要密码，请使用 --password 或 --password-stdin")
+                    anyhow::Error::new(crate::HeaderPasswordRequired)
                 }
                 _ => anyhow::anyhow!(err).context("读取 7z 文件头失败，密码错误或文件损坏"),
             },

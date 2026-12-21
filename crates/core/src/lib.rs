@@ -19,6 +19,17 @@ pub enum ArchiveFormat {
     SevenZ,
 }
 
+/// A 7z index cannot be listed or previewed without a password.
+#[derive(Debug)]
+pub struct HeaderPasswordRequired;
+
+impl std::fmt::Display for HeaderPasswordRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("7z 加密文件头需要密码，请使用 --password 或 --password-stdin")
+    }
+}
+impl std::error::Error for HeaderPasswordRequired {}
+
 fn identify(reader: &mut BufReader<File>) -> Result<ArchiveFormat> {
     use std::io::BufRead;
     let prefix = reader.fill_buf()?;
