@@ -17,15 +17,16 @@ const UTF8_FLAG: u16 = 1 << 11;
 pub enum ArchiveFormat {
     Zip,
     SevenZ,
+    Rar,
 }
 
-/// A 7z index cannot be listed or previewed without a password.
+/// A 7z or RAR index cannot be listed or previewed without a password.
 #[derive(Debug)]
 pub struct HeaderPasswordRequired;
 
 impl std::fmt::Display for HeaderPasswordRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("7z 加密文件头需要密码，请使用 --password 或 --password-stdin")
+        f.write_str("加密文件头需要密码，请使用 --password 或 --password-stdin")
     }
 }
 impl std::error::Error for HeaderPasswordRequired {}
@@ -36,13 +37,16 @@ fn identify(reader: &mut BufReader<File>) -> Result<ArchiveFormat> {
     if prefix.starts_with(b"7z\xbc\xaf\x27\x1c") {
         return Ok(ArchiveFormat::SevenZ);
     }
+    if prefix.starts_with(b"Rar!\x1a\x07\x00") || prefix.starts_with(b"Rar!\x1a\x07\x01\x00") {
+        return Ok(ArchiveFormat::Rar);
+    }
     // Self-extracting ZIPs may have arbitrary bytes before the first local header.
     if !matches!(
         prefix.get(..4),
         Some(b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08" | b"PK\x06\x06")
     ) {
         ZipIterable::try_new(&mut *reader, Default::default())
-            .context("无法识别的压缩格式，仅支持 ZIP 和 7z")?;
+            .context("无法识别的压缩格式，仅支持 ZIP、7z 和 RAR")?;
         reader.rewind()?;
     }
     Ok(ArchiveFormat::Zip)
@@ -57,9 +61,11 @@ pub fn list_archive(path: &Path, encoding: Option<&str>) -> Result<Listing> {
     match identify(&mut reader)? {
         ArchiveFormat::Zip => list_names_with_encoding(reader, encoding),
         ArchiveFormat::SevenZ => extract::list_seven(&mut reader, encoding),
+        ArchiveFormat::Rar => extract::list_rar(path, encoding),
     }
 }
 
+#[derive(Debug)]
 pub struct Listing {
     /// Canonical encoding used for names without a UTF-8 declaration.
     pub encoding: &'static str,

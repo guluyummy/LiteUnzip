@@ -23,7 +23,7 @@ pub struct Request {
 #[derive(Debug)]
 pub enum Outcome {
     Done(ArchiveFormat, ExtractionPlan),
-    PasswordRequired,
+    PasswordRequired(ArchiveFormat),
     Cancelled,
     Error(String),
 }
@@ -153,14 +153,14 @@ fn run(request: Request, state: &State, ctx: &egui::Context) -> Outcome {
     match result {
         Ok(plan) => Outcome::Done(format, plan),
         Err(_) if cancelled => Outcome::Cancelled,
-        // Only a locked header needs the GUI's unlock flow. The generic 7z
+        // Only a locked header needs the GUI's unlock flow. The generic 7z/RAR
         // header error also covers corruption, so match core's specific cause.
         Err(err)
-            if format == ArchiveFormat::SevenZ
+            if matches!(format, ArchiveFormat::SevenZ | ArchiveFormat::Rar)
                 && options.password.is_none()
                 && err.is::<zip_names::HeaderPasswordRequired>() =>
         {
-            Outcome::PasswordRequired
+            Outcome::PasswordRequired(format)
         }
         Err(err) => Outcome::Error(format!("{err:#}")),
     }
@@ -304,7 +304,10 @@ mod tests {
             writer.finish().unwrap();
             if header {
                 let outcome = execute(request(&path, true, ""));
-                assert!(matches!(outcome, Outcome::PasswordRequired), "{outcome:?}");
+                assert!(
+                    matches!(outcome, Outcome::PasswordRequired(ArchiveFormat::SevenZ)),
+                    "{outcome:?}"
+                );
                 assert!(matches!(
                     execute(request(&path, true, "wrong")),
                     Outcome::Error(_)

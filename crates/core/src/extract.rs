@@ -23,10 +23,15 @@ pub struct ExtractionPlan {
     /// Number of retained encrypted entries.
     pub encrypted: usize,
     pub total_bytes: u64,
+    /// Number of archive volumes (1 for single-file archives, >1 for multi-volume RAR).
+    pub volumes: usize,
 }
 
+mod rar;
 mod seven;
 mod zip_backend;
+use rar::Rar;
+pub(crate) use rar::list_rar;
 use seven::Seven;
 pub(crate) use seven::list_seven;
 use zip_backend::Zip;
@@ -115,6 +120,7 @@ pub fn extract_archive(
 enum Backend {
     Zip(Zip),
     Seven(Box<Seven>),
+    Rar(Rar),
 }
 fn run(
     path: &Path,
@@ -138,14 +144,19 @@ fn run(
         } else {
             identify(&mut reader)?
         };
-        let (mut backend, listing) = match format {
+        let (mut backend, listing, volumes) = match format {
             ArchiveFormat::Zip => {
                 let (zip, listing) = Zip::open(&mut reader, options, &mut check)?;
-                (Backend::Zip(zip), listing)
+                (Backend::Zip(zip), listing, 1)
             }
             ArchiveFormat::SevenZ => {
                 let (seven, listing) = Seven::open(&mut reader, options)?;
-                (Backend::Seven(Box::new(seven)), listing)
+                (Backend::Seven(Box::new(seven)), listing, 1)
+            }
+            ArchiveFormat::Rar => {
+                let (rar, listing) = Rar::open(path, options)?;
+                let volumes = rar.volumes();
+                (Backend::Rar(rar), listing, volumes)
             }
         };
         let mut budget = options.max_bytes;
@@ -156,6 +167,7 @@ fn run(
             skipped: 0,
             encrypted: 0,
             total_bytes: 0,
+            volumes,
         };
         let mut items = Vec::new();
         let mut seen = HashMap::new();
@@ -171,6 +183,7 @@ fn run(
             } = match &backend {
                 Backend::Zip(z) => z.entry(i, &name),
                 Backend::Seven(z) => z.entry(i),
+                Backend::Rar(r) => r.entry(i),
             };
             let kind = (attributes >> 16) & 0o170000;
             ensure!(
@@ -221,11 +234,12 @@ fn run(
         let first_root = first.iter().next().unwrap();
         let wrap = plan.paths.iter().any(|p| !p.starts_with(first_root));
         let root = if wrap {
-            checked_path(
-                path.file_stem()
-                    .and_then(|s| s.to_str())
-                    .context("无效的压缩包文件名")?,
-            )?
+            let stem = if format == ArchiveFormat::Rar {
+                rar::clean_volume_stem(path)
+            } else {
+                path.file_stem().and_then(|s| s.to_str()).map(str::to_owned)
+            };
+            checked_path(stem.as_deref().context("无效的压缩包文件名")?)?
         } else {
             PathBuf::from(first_root)
         };
@@ -298,6 +312,7 @@ fn run(
             match backend {
                 Backend::Zip(z) => z.stream(&mut reader, options, &items, &mut consume)?,
                 Backend::Seven(z) => z.stream(&mut reader, &mut consume)?,
+                Backend::Rar(r) => r.stream(&mut consume)?,
             };
             ensure!(done == plan.total_bytes, "解压总量不符");
             check(done, plan.total_bytes)?;

@@ -8,6 +8,10 @@ app="$CARGO_TARGET_DIR/release/轻解压.app"
 mkdir -p "$app/Contents/MacOS"
 install -m 755 "$CARGO_TARGET_DIR/release/zip-gui" "$app/Contents/MacOS/zip-gui"
 install -m 644 crates/gui/Info.plist "$app/Contents/Info.plist"
+if [ -d crates/gui/assets/fonts ]; then
+  mkdir -p "$app/Contents/Resources/fonts"
+  cp -R crates/gui/assets/fonts/. "$app/Contents/Resources/fonts/"
+fi
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

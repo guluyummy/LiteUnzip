@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
-/// 列出 ZIP 或 7z 文件名、预览路径或安全解压。直接传路径只列出名称。
+/// 列出 ZIP、7z 或 RAR 文件名、预览路径或安全解压。直接传路径只列出名称。
 #[derive(Parser)]
 #[command(
     version,
@@ -18,7 +18,7 @@ static CANCELLED: AtomicBool = AtomicBool::new(false);
     subcommand_precedence_over_arg = true
 )]
 struct Args {
-    /// ZIP 或 7z 文件路径（只读列表）
+    /// ZIP、7z 或 RAR 文件路径（只读列表）
     #[arg(required = true)]
     archive: Option<PathBuf>,
     /// 指定 ZIP 中未声明编码的文件名所用的编码（如 GBK、Big5、Shift_JIS）
@@ -184,12 +184,14 @@ fn run() -> anyhow::Result<()> {
                 .or_else(|| archive.parent())
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
-            // ZIP previews never need a password. 7z can also encrypt the index.
+            // ZIP previews never need a password. 7z and RAR can also encrypt the index.
             let request_password = settings.password || settings.password_stdin;
             let password = if request_password
                 && (!dry_run
-                    || zip_names::detect_format(&archive)? == zip_names::ArchiveFormat::SevenZ)
-            {
+                    || matches!(
+                        zip_names::detect_format(&archive)?,
+                        zip_names::ArchiveFormat::SevenZ | zip_names::ArchiveFormat::Rar
+                    )) {
                 read_password(&settings)?
             } else {
                 None
