@@ -34,6 +34,99 @@ fn make(dir: &Path, names: &[&str]) {
     writer.finish().unwrap();
 }
 
+#[test]
+fn limits_and_progress_are_independent_of_stdout() {
+    let tmp = sandbox();
+    let dir = tmp.path();
+    make(dir, &["one", "two"]);
+    for (key, value) in [
+        ("--max-bytes", "17"),
+        ("--max-entries", "1"),
+        ("--max-bytes", "18446744073709551615GiB"),
+    ] {
+        for preview in [false, true] {
+            let mut args = vec!["extract", "示例.zip", "-d", "out", key, value];
+            if preview {
+                args.push("--dry-run");
+            }
+            assert!(!cli(dir, &args).status.success());
+            assert!(!dir.join("out").exists());
+        }
+    }
+    let result = cli(
+        dir,
+        &[
+            "extract",
+            "示例.zip",
+            "--max-entries",
+            "2",
+            "--max-bytes",
+            "18B",
+            "--progress",
+        ],
+    );
+    assert!(result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("100%"));
+    assert!(!String::from_utf8_lossy(&result.stdout).contains("进度"));
+    let quiet = cli(
+        dir,
+        &[
+            "extract",
+            "示例.zip",
+            "--no-progress",
+            "--max-bytes",
+            "1KiB",
+        ],
+    );
+    assert!(quiet.status.success() && quiet.stderr.is_empty());
+}
+
+#[test]
+fn encrypted_preview_and_password_stdin() {
+    use std::process::Stdio;
+    let tmp = sandbox();
+    let dir = tmp.path();
+    let pass = format!(" {} ", dir.file_name().unwrap().to_string_lossy());
+    let mut writer = ZipWriter::new(fs::File::create(dir.join("encrypted.zip")).unwrap());
+    let opts = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .with_aes_encryption(zip::AesMode::Aes256, &pass);
+    writer.start_file("加密.txt", opts).unwrap();
+    writer.write_all(b"encrypted test data").unwrap();
+    writer.finish().unwrap();
+    let preview = ok(
+        dir,
+        &["extract", "encrypted.zip", "--dry-run", "--password"],
+    );
+    assert!(preview.contains("加密条目：1"));
+    assert!(!cli(dir, &["extract", "encrypted.zip"]).status.success());
+    for valid in [false, true] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_zip-list"))
+            .current_dir(dir)
+            .args(["extract", "encrypted.zip", "--password-stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = if valid {
+            pass.clone()
+        } else {
+            format!("{pass}x")
+        };
+        writeln!(child.stdin.take().unwrap(), "{input}\r").unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert_eq!(result.status.success(), valid);
+        assert!(!String::from_utf8_lossy(&result.stderr).contains(&pass));
+        assert!(!String::from_utf8_lossy(&result.stdout).contains(&pass));
+        assert_eq!(dir.join("加密.txt").exists(), valid);
+    }
+    assert_eq!(
+        fs::read(dir.join("加密.txt")).unwrap(),
+        b"encrypted test data"
+    );
+}
+
 fn cli(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_zip-list"))
         .current_dir(dir)

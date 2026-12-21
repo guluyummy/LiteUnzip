@@ -1,6 +1,14 @@
 use clap::{Parser, Subcommand};
-use std::io::{self, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
+use zip_names::ExtractOptions;
+
 use std::path::{Path, PathBuf};
+
+static CANCELLED: AtomicBool = AtomicBool::new(false);
 
 /// 查看 ZIP 文件名、预览输出路径或安全解压。直接传 ZIP 路径只会列出名称。
 #[derive(Parser)]
@@ -33,7 +41,77 @@ enum Command {
         /// 仅预览最终路径，不创建文件或目录
         #[arg(long)]
         dry_run: bool,
+        #[command(flatten)]
+        settings: Settings,
     },
+}
+
+#[derive(clap::Args)]
+struct Settings {
+    /// 在终端隐藏输入 ZIP 密码，不接受命令行明文
+    #[arg(long, conflicts_with = "password_stdin")]
+    password: bool,
+    /// 从管道或重定向的标准输入读取一行密码
+    #[arg(long)]
+    password_stdin: bool,
+    /// 显示解压进度（终端默认显示）
+    #[arg(long, conflicts_with = "no_progress")]
+    progress: bool,
+    /// 关闭进度显示
+    #[arg(long)]
+    no_progress: bool,
+    /// 解压总量上限，支持 B、KiB、MiB、GiB 或纯字节数，默认 8 GiB
+    #[arg(long, value_parser = parse_size)]
+    max_bytes: Option<u64>,
+    /// 压缩包条目数上限，默认 100000
+    #[arg(long)]
+    max_entries: Option<usize>,
+}
+
+fn parse_size(value: &str) -> Result<u64, String> {
+    let value = value.trim().to_ascii_lowercase();
+    let end = value.bytes().take_while(u8::is_ascii_digit).count();
+    let factor = match value[end..].trim() {
+        "" | "b" => 1,
+        "kib" => 1 << 10,
+        "mib" => 1 << 20,
+        "gib" => 1 << 30,
+        _ => return Err("单位应为 B、KiB、MiB 或 GiB".into()),
+    };
+    value[..end]
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(factor))
+        .ok_or_else(|| "请输入有效的非负整数，数值不能超过 u64 字节范围".into())
+}
+
+fn read_password(settings: &Settings) -> anyhow::Result<Option<Zeroizing<Vec<u8>>>> {
+    if settings.password {
+        return Ok(Some(Zeroizing::new(
+            rpassword::prompt_password("ZIP 密码：")?.into_bytes(),
+        )));
+    }
+    if !settings.password_stdin {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        !io::stdin().is_terminal(),
+        "终端输入请使用 --password 以隐藏密码"
+    );
+    let mut line = Zeroizing::new(Vec::new());
+    let len = io::stdin()
+        .lock()
+        .take(65539)
+        .read_until(b'\n', &mut line)?;
+    anyhow::ensure!(len > 0, "未从标准输入读到密码");
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+    }
+    anyhow::ensure!(line.len() <= 65536, "密码输入过长");
+    Ok(Some(line))
 }
 
 fn report(
@@ -57,7 +135,21 @@ fn report(
     writeln!(out, "{label}：{encoding}")
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) if CANCELLED.load(Ordering::Relaxed) => {
+            eprintln!("已取消解压");
+            ExitCode::from(130)
+        }
+        Err(error) => {
+            eprintln!("错误：{error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
     let args = Args::parse();
     let encoding = args.encoding.as_deref();
     let mut out = io::stdout().lock();
@@ -83,14 +175,68 @@ fn main() -> anyhow::Result<()> {
             archive,
             dir,
             dry_run,
+            settings,
         } => {
             let destination = dir
                 .as_deref()
                 .or_else(|| archive.parent())
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
-            let plan = zip_names::extract_zip(&archive, destination, encoding, dry_run)?;
+            let password = if dry_run {
+                None
+            } else {
+                read_password(&settings)?
+            };
+            let defaults = ExtractOptions::default();
+            let options = ExtractOptions {
+                encoding,
+                dry_run,
+                password: password.as_ref().map(|p| p.as_slice()),
+                max_bytes: settings.max_bytes.unwrap_or(defaults.max_bytes),
+                max_entries: settings.max_entries.unwrap_or(defaults.max_entries),
+            };
+            ctrlc::set_handler(|| CANCELLED.store(true, Ordering::Relaxed))?;
+            let tty = io::stderr().is_terminal();
+            let show = !dry_run && !settings.no_progress && (settings.progress || tty);
+            let mut last = None::<Instant>;
+            let mut prior = None;
+            let result =
+                zip_names::extract_with_options(&archive, destination, &options, |done, total| {
+                    if CANCELLED.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    if show
+                        && total > 0
+                        && prior != Some((done, total))
+                        && (done == total
+                            || last.is_none_or(|t| t.elapsed() >= Duration::from_millis(100)))
+                    {
+                        let pct = u128::from(done) * 100 / u128::from(total);
+                        let end = if tty { "\r" } else { "\n" };
+                        let _ = write!(io::stderr(), "解压进度 {pct:3}%  {done}/{total} 字节{end}");
+                        prior = Some((done, total));
+                        last = Some(Instant::now());
+                    }
+                    true
+                });
+            drop(password);
+            if tty && prior.is_some() {
+                eprintln!();
+            }
+            let plan = result?;
             report(&mut out, plan.encoding, encoding.is_some(), &plan.ambiguous)?;
+            if plan.encrypted > 0 {
+                writeln!(
+                    out,
+                    "加密条目：{}{}",
+                    plan.encrypted,
+                    if dry_run {
+                        "（预览未验证密码，解压请使用 --password）"
+                    } else {
+                        ""
+                    }
+                )?;
+            }
             let action = if dry_run {
                 "预览（未写入）"
             } else {

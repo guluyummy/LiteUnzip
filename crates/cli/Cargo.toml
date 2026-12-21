@@ -1,10 +1,13 @@
 [package]
 name = "zip-list"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 
 [dependencies]
 anyhow = "1"
+ctrlc = "3"
+rpassword = "7"
+zeroize = "1"
 clap = { version = "4", features = ["derive"] }
 zip-names = { path = "../core" }
 

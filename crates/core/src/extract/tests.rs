@@ -22,6 +22,165 @@ fn archive(dir: &Path, names: &[&str]) -> PathBuf {
     path
 }
 
+fn encrypted_archive(
+    dir: &Path,
+    method: CompressionMethod,
+    aes: Option<zip::AesMode>,
+    data: &[u8],
+) -> PathBuf {
+    use zip::unstable::write::FileOptionsExt;
+    let path = dir.join("encrypted.zip");
+    let mut writer = ZipWriter::new(File::create(&path).unwrap());
+    let opts = SimpleFileOptions::default().compression_method(method);
+    let opts = match aes {
+        Some(mode) => opts.with_aes_encryption(mode, "test-password"),
+        None => opts.with_deprecated_encryption(b"test-password").unwrap(),
+    };
+    writer.start_file("payload", opts).unwrap();
+    writer.write_all(data).unwrap();
+    writer.finish().unwrap();
+    path
+}
+
+#[test]
+fn encrypted_preview_password_and_extraction() {
+    for method in [CompressionMethod::Stored, CompressionMethod::Deflated] {
+        for aes in [Some(zip::AesMode::Aes256), Some(zip::AesMode::Aes128), None] {
+            let temp = sandbox();
+            let zip = encrypted_archive(temp.path(), method, aes, b"contents");
+            let dest = temp.path().join("out");
+            let plan = extract_zip(&zip, &dest, None, true).unwrap();
+            assert_eq!((plan.encrypted, plan.total_bytes), (1, 8));
+            assert!(!dest.exists());
+            let missing = extract_zip(&zip, &dest, None, false).unwrap_err();
+            assert!(missing.to_string().contains("--password-stdin"));
+            let mut options = ExtractOptions {
+                password: Some(b"wrong-secret"),
+                ..Default::default()
+            };
+            let err = extract_with_options(&zip, &dest, &options, |_, _| true).unwrap_err();
+            assert!(err.to_string().contains("密码"));
+            assert!(!format!("{err:?}").contains("wrong-secret"));
+            assert!(!dest.exists());
+            options.password = Some(b"test-password");
+            assert_eq!(
+                extract_with_options(&zip, &dest, &options, |_, _| true).unwrap(),
+                plan
+            );
+            assert_eq!(fs::read(dest.join("payload")).unwrap(), b"contents");
+        }
+    }
+}
+
+#[test]
+fn encrypted_preview_rejects_invalid_headers_and_lengths() {
+    let temp = sandbox();
+    let zip = encrypted_archive(
+        temp.path(),
+        CompressionMethod::Stored,
+        Some(zip::AesMode::Aes256),
+        b"contents",
+    );
+    let original = fs::read(&zip).unwrap();
+    let central = original
+        .windows(4)
+        .rposition(|b| b == b"PK\x01\x02")
+        .unwrap();
+    let dest = temp.path().join("out");
+    // Invalid local signature, oversized local extra field, insufficient AES
+    // framing, and a Stored payload shorter than the declared plaintext.
+    for (offset, value) in [(0, 0), (28, 255), (central + 20, 27), (central + 20, 35)] {
+        let mut bytes = original.clone();
+        bytes[offset] = value;
+        fs::write(&zip, bytes).unwrap();
+        assert!(
+            extract_zip(&zip, &dest, None, true).is_err(),
+            "offset {offset}, value {value}"
+        );
+        assert!(!dest.exists());
+    }
+}
+
+#[test]
+fn aes_authentication_failure_rolls_back_even_empty_files() {
+    for method in [CompressionMethod::Stored, CompressionMethod::Deflated] {
+        let temp = sandbox();
+        let zip = encrypted_archive(temp.path(), method, Some(zip::AesMode::Aes192), b"");
+        let dest = temp.path().join("out");
+        let options = ExtractOptions {
+            password: Some(b"test-password"),
+            ..Default::default()
+        };
+        extract_with_options(&zip, temp.path(), &options, |_, _| true).unwrap();
+        let mut bytes = fs::read(&zip).unwrap();
+        let central = bytes.windows(4).rposition(|b| b == b"PK\x01\x02").unwrap();
+        bytes[central - 1] ^= 1;
+        fs::write(&zip, bytes).unwrap();
+        assert!(extract_with_options(&zip, &dest, &options, |_, _| true).is_err());
+        assert!(!dest.exists());
+    }
+}
+
+#[test]
+fn cancellation_during_planning_copy_and_before_publish() {
+    let temp = sandbox();
+    let data = vec![42; 200_000];
+    let zip = encrypted_archive(
+        temp.path(),
+        CompressionMethod::Deflated,
+        Some(zip::AesMode::Aes256),
+        &data,
+    );
+    let dest = temp.path().join("out/sub");
+    let options = ExtractOptions {
+        password: Some(b"test-password"),
+        ..Default::default()
+    };
+    for phase in 0..3 {
+        let mut previous = 0;
+        let mut complete = 0;
+        let err = extract_with_options(&zip, &dest, &options, |done, total| {
+            assert!(previous <= done && done <= total);
+            previous = done;
+            if total == 0 {
+                return phase != 0;
+            }
+            assert_eq!(total, data.len() as u64);
+            if phase == 1 && done > 0 {
+                assert!(done < total);
+                return false;
+            }
+            if done == total {
+                complete += 1;
+            }
+            complete < 2
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("取消"));
+        assert!(!temp.path().join("out").exists());
+    }
+}
+
+#[test]
+fn entry_and_byte_limits_apply_before_publication() {
+    let temp = sandbox();
+    let zip = archive(temp.path(), &["a", "b", "._skip"]);
+    let dest = temp.path().join("out");
+    let mut options = ExtractOptions::default();
+    assert_eq!((options.max_bytes, options.max_entries), (8 << 30, 100_000));
+    for dry_run in [true, false] {
+        options.dry_run = dry_run;
+        for (entries, bytes) in [(2, 14), (3, 13)] {
+            options.max_entries = entries;
+            options.max_bytes = bytes;
+            assert!(extract_with_options(&zip, &dest, &options, |_, _| true).is_err());
+            assert!(!dest.exists());
+        }
+        options.max_bytes = 14;
+        extract_with_options(&zip, &dest, &options, |_, _| true).unwrap();
+    }
+}
+
 #[test]
 fn planning_preserves_order_and_skips_metadata() {
     let temp = sandbox();
