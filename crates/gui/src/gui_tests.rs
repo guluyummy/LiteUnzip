@@ -131,8 +131,66 @@ fn drop_switch_encoding_and_click_extract() {
     h.click("智能解压");
     h.settle();
     assert!(h.app.finished);
+    assert_eq!(h.app.reveal_target(), Some(temp.path().join("漏.txt")));
     assert!(temp.path().join("漏.txt").is_file());
     assert!(!temp.path().join("©.txt").exists());
+}
+
+#[test]
+fn keyboard_shortcuts_trigger_extract_and_cancel() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let temp = tempfile::tempdir_in(root.join("target")).unwrap();
+    let path = temp.path().join("short.zip");
+    std::fs::copy(root.join("tests/corpus/ambiguous_gbk.zip"), &path).unwrap();
+    let mut h = Harness {
+        app: Window::default(),
+        ctx: egui::Context::default(),
+    };
+    h.app.open(&h.ctx, path);
+    h.settle();
+    assert!(h.app.can_extract());
+
+    // Command+Enter triggers extraction.
+    h.frame(RawInput {
+        modifiers: egui::Modifiers::COMMAND,
+        events: vec![Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }],
+        ..Default::default()
+    });
+    assert!(h.app.extracting);
+    h.settle();
+    assert!(h.app.finished);
+    assert_eq!(h.app.reveal_target(), Some(temp.path().join("©.txt")));
+
+    // Escape cancels an active extraction job.
+    h.app.extracting = true;
+    h.app.cancelling = false;
+    h.app.job = Some(Job::paused_for_cancel_test(h.ctx.clone()));
+    h.frame(RawInput {
+        events: vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+        ..Default::default()
+    });
+    assert!(h.app.cancelling);
+    let end = Instant::now() + Duration::from_secs(5);
+    while h.app.job.is_some() {
+        assert!(Instant::now() < end);
+        h.frame(Default::default());
+    }
+    assert_eq!(h.app.notice, "已取消解压");
 }
 
 #[test]

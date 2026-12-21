@@ -209,4 +209,38 @@ impl Window {
             self.set_destination(ctx, dir);
         }
     }
+
+    pub fn can_extract(&self) -> bool {
+        !self.finished
+            && !self.extracting
+            && self.job.is_none()
+            && self.plan.as_ref().is_some_and(|pl| {
+                !pl.paths.is_empty() && (pl.encrypted == 0 || !self.password.is_empty())
+            })
+    }
+
+    pub fn reveal_target(&self) -> Option<PathBuf> {
+        let plan = self.plan.as_ref()?;
+        let first = plan.paths.first()?;
+        let top = first.components().next()?;
+        Some(self.destination.join(top))
+    }
+
+    pub fn reveal_output(&mut self) {
+        let target = self
+            .reveal_target()
+            .unwrap_or_else(|| self.destination.clone());
+        #[cfg(target_os = "macos")]
+        let spawn = std::process::Command::new("open")
+            .arg("-R")
+            .arg(&target)
+            .spawn();
+        #[cfg(not(target_os = "macos"))]
+        let spawn = std::process::Command::new("xdg-open")
+            .arg(&self.destination)
+            .spawn();
+        if let Err(err) = spawn {
+            self.notice = format!("无法打开目标位置：{err}");
+        }
+    }
 }

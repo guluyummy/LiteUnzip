@@ -1,6 +1,56 @@
 # 轻解压项目交接
 
-更新于 2026-12-21。分支 `main`，代码基线 `b3aaa1f`。当前暂停新功能开发。桌面端为 v0.7.0，`zip-names` 和 `zip-list` 的包版本仍为 v0.6.0，属于预期状态。本次存档是本地 commit，未打 tag、未推送。
+## 2026-12-21 · 交给 Antigravity
+
+**从当前工作区继续，先验收 v0.7.1。** 项目在 `/Volumes/external/workplace 2`，分支 `main`。用户已验收 v0.7.0 桌面界面对齐，正式本地存档为 `48a0906`。v0.7.1 暂未提交，用户要求验收后再决定是否提交。仅检出 HEAD 会缺少新版实现。请保留未跟踪的图标源稿、PNG、脚本和原生桥接文件，避免 `git clean` 或重置工作区。
+
+### 两个版本的边界
+
+- **v0.7.0 已验收的界面**包含 Tone UI 明暗主题、矢量图标与拆分后的视图。`crates/gui/src/fonts.rs` 的 `optical_offset` 按字形边界校正垂直偏移。继续沿用这套字体度量，避免给单个按钮另加偏移。回归检查见 `gui_tests.rs` 的 `layout_alignment_audit`。
+- **格式支持**已包括 ZIP、7z、RAR 和 RAR 分卷处理，见 `crates/core/src/extract/rar.rs`。旧交接中“尚未支持 RAR”的结论已过期。TAR/GZ 仍未支持。桌面端 `zip-gui` 更新至 0.7.1，应用构建号为 2，CLI 和核心包维持原版本。
+- **v0.7.1 待验收**包括 macOS 图标、Finder 文件关联和 Dock 打开事件。当前应用在 `target/release/轻解压.app`。`target/` 由 Git 忽略，换机器后需要重新打包。
+
+### 新版实现入口
+
+下列路径均相对 `crates/gui/`。
+
+| 文件 | 接手时需要知道的行为 |
+|---|---|
+| `AppIcon.icon/icon.json`、`AppIcon.icon/Assets/{Parcel,Pull}.svg` | Vitro 分层矢量源稿。改稿后执行下方渲染命令，更新 `AppIcon.png` 母图。 |
+| `icon-macos.sh`、`package-macos.sh` | 常规打包直接使用母图，经 `sips` 和 `iconutil` 生成 16、32、128、256、512 点的 1×/2× 图标。`Resources/AppIcon.icns` 用于应用包，`main.rs` 读取 `Resources/AppIcon.png` 设置运行时图标。 |
+| `Info.plist` | Bundle ID 为 `local.zipnames.gui`。ZIP、7z、RAR 声明为 `Viewer` / `Alternate`，7z 和 RAR 补充导入类型。TAR/GZ 只留注释，核心支持后再注册。 |
+| `build.rs`、`src/mac_open.m` | AppKit 在启动阶段注册 `kAEOpenDocuments`，保留 winit 委托。一次多选取首个有效本地文件 URL，唤醒、还原并前置窗口。 |
+| `src/mac_open.rs`、`src/main.rs`、`src/views/mod.rs` | 启动前监听，主线程复制路径并请求重绘。视图接收后台结果后派发到 `Window::open`。解压期间仅保留最新待打开请求，关闭期间不派发。命令行路径和窗口拖放入口保留。 |
+
+### 本次交接检查
+
+2026-12-21 在本机执行 `cargo test --workspace --locked --quiet`，9 组共 **72 项通过**。覆盖路径复制、冷启动待处理请求、解压期间保留最新请求和关闭时不派发。现有 `.app` 的 `codesign --verify --strict` 和 `plutil -lint` 通过，包内 `Info.plist` 与源码逐字节一致，资源目录中有 PNG 和 ICNS。本轮只核查已有应用包，未重新构建，尚未确认可执行文件与最新源码完全对应。Finder 菜单、Dock 实际拖放和图标观感仍待实机验收。
+
+### 接手后先做这些检查
+
+从仓库根目录执行。只有改过图标源稿才需要先运行 `sh crates/gui/icon-macos.sh --render`，可用环境变量 `VITRO` 指定 Vitro 可执行文件。
+
+```sh
+git status --short --untracked-files=all
+cargo test --workspace --locked
+sh crates/gui/package-macos.sh
+app="$PWD/target/release/轻解压.app"
+plutil -lint "$app/Contents/Info.plist"
+codesign --verify --strict --verbose "$app"
+open -a "$app" "$PWD/tests/corpus/ambiguous_gbk.zip"
+```
+
+1. **冷启动**。先退出轻解压，再执行最后一行。预期自动显示 `©.txt` 和编码歧义提示，切换 GBK 后显示 `漏.txt`。预览不应写出文件。核对按钮、编码行和预览行对齐仍与已验收版本一致。
+2. **Finder 与 Dock**。在 Finder 右键 ZIP 选择「打开方式 → 轻解压」。保持应用运行，最小化后把另一个已知内容的 7z 拖到 Dock 图标，核对原窗口恢复、文件名和预览内容更新。反过来再测一次冷启动拖放。`open -a` 只能辅助检查事件，不能代替菜单可见性和真实拖放验收。
+3. **图标与忙碌状态**。对照 Finder 和 Dock 的图标，检查尺寸、透明边缘及启动后是否变回默认图标。用独立测试目录执行大包解压，期间连续打开两个不同压缩包，确认原任务不中断，结束后只预览最后一个。
+4. **交付**。记录系统版本、样本、实际结果和未通过项。保留工作区给用户验收，暂不提交、不打 tag、不推送。
+
+---
+
+<details>
+<summary>历史交接快照 · b3aaa1f（早于 Tone UI、RAR 和 v0.7.1，以下计划仅供追溯）</summary>
+
+以下为 2026-12-21 早期记录，当前版本和下一步以上文为准。
 
 ## 1. 项目目标与架构
 
@@ -86,3 +136,5 @@ sh crates/gui/package-macos.sh
 第一件事是用 Finder 把 `tests/corpus/ambiguous_gbk.zip` 的副本拖入打包后的应用，目标选新建的空测试目录。确认自动预览 `©.txt`，切换 GBK 后变成 `漏.txt`，预览阶段目录仍为空。点“智能解压”，确认只生成 `漏.txt`，保留原压缩包。用“选择文件”再走一次，检查重名编号和预览一致。记录 macOS 版本、复现步骤和实际差异。
 
 随后检查加密头 7z 的错误密码重试、大包解压中取消与关闭窗口、原文件保护和暂存清理。先为发现的问题补回归测试，再做修复。按既有验收节奏，下一版代码完成后先留在工作区，等待验收再提交。
+
+</details>

@@ -1,0 +1,16 @@
+{
+  "fill": {"automatic-gradient": "srgb:0.155,0.16,0.17,1"},
+  "groups": [
+    {
+      "name": "Pull",
+      "layers": [{"image-name": "Pull.svg", "name": "Pull"}],
+      "translucency": {"enabled": false, "value": 0}
+    },
+    {
+      "name": "Parcel",
+      "layers": [{"image-name": "Parcel.svg", "name": "Parcel"}],
+      "translucency": {"enabled": true, "value": 0.12}
+    }
+  ],
+  "supported-platforms": {"squares": "shared"}
+}

@@ -312,7 +312,7 @@ fn run(
             match backend {
                 Backend::Zip(z) => z.stream(&mut reader, options, &items, &mut consume)?,
                 Backend::Seven(z) => z.stream(&mut reader, &mut consume)?,
-                Backend::Rar(r) => r.stream(&mut consume)?,
+                Backend::Rar(r) => r.stream(&items, &mut consume)?,
             };
             ensure!(done == plan.total_bytes, "解压总量不符");
             check(done, plan.total_bytes)?;

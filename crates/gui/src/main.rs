@@ -3,6 +3,8 @@ mod fonts;
 mod gui_tests;
 mod icons;
 mod job;
+#[cfg(any(target_os = "macos", test))]
+mod mac_open;
 mod state;
 mod tone;
 mod views;
@@ -12,15 +14,32 @@ use state::Window;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    mac_open::listen();
     let initial = std::env::args_os()
         .skip(1)
         .map(PathBuf::from)
         .find(|p| p.is_file());
+    #[cfg(target_os = "macos")]
+    let icon = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/AppIcon.png")))
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| eframe::icon_data::from_png_bytes(&bytes).ok());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([440., 310.])
             .with_min_inner_size([380., 260.]),
         ..Default::default()
+    };
+    #[cfg(target_os = "macos")]
+    let options = if let Some(icon) = icon {
+        eframe::NativeOptions {
+            viewport: options.viewport.with_icon(icon),
+            ..options
+        }
+    } else {
+        options
     };
     eframe::run_native(
         "轻解压",

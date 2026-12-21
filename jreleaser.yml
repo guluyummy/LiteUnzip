@@ -1,0 +1,14 @@
+project:
+  name: LiteUnzip
+  version: 0.7.1
+  description: 轻量化解压
+release:
+  github:
+    owner: guluyummy
+    name: LiteUnzip
+    overwrite: true
+    connectTimeout: 60
+    readTimeout: 300
+checksum:
+  algorithms:
+    - SHA-256

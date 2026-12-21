@@ -14,7 +14,7 @@ getrandom = "0.4"
 rustix = { version = "1", features = ["fs"] }
 
 sevenz-rust2 = { version = "0.29", default-features = false, features = ["aes256", "ppmd", "deflate"] }
-unrar = "0.5.8"
+unrar = { package = "unrar-ng", version = "0.7.7" }
 
 [dev-dependencies]
 sevenz-rust2 = { version = "0.29", default-features = false, features = ["compress"] }

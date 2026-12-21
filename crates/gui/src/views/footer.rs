@@ -118,15 +118,23 @@ pub fn show(app: &mut Window, ui: &mut egui::Ui) {
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if app.finished || (app.plan.is_none() && app.job.is_none() && !app.locked) {
+                if app.finished {
+                    #[cfg(target_os = "macos")]
+                    let reveal_label = "在 Finder 中显示";
+                    #[cfg(not(target_os = "macos"))]
+                    let reveal_label = "打开目录";
+                    if ui.add(tone::primary_button(reveal_label, p)).clicked() {
+                        app.reveal_output();
+                    }
+                    if ui.add(tone::secondary_button("重新预览", p)).clicked() {
+                        app.start(&ctx, true);
+                    }
+                } else if app.plan.is_none() && app.job.is_none() && !app.locked {
                     if ui.add(tone::secondary_button("重新预览", p)).clicked() {
                         app.start(&ctx, true);
                     }
                 } else {
-                    let ready = app.job.is_none()
-                        && app.plan.as_ref().is_some_and(|pl| {
-                            !pl.paths.is_empty() && (pl.encrypted == 0 || !app.password.is_empty())
-                        });
+                    let ready = app.can_extract();
                     if ui
                         .add_enabled(ready, tone::primary_button("智能解压", p))
                         .clicked()

@@ -32,6 +32,8 @@ fn path_label(ui: &mut egui::Ui, text: RichText) -> egui::Response {
 
 pub fn render(app: &mut Window, ctx: &egui::Context) {
     app.receive(ctx);
+    #[cfg(target_os = "macos")]
+    crate::mac_open::dispatch(app, ctx);
     let p = tone::palette(ctx);
 
     if app.extracting && ctx.input(|i| i.viewport().close_requested()) {
@@ -40,6 +42,8 @@ pub fn render(app: &mut Window, ctx: &egui::Context) {
         app.cancelling = true;
         app.job.as_ref().unwrap().cancel();
     }
+
+    handle_shortcuts(app, ctx);
 
     let hover = ctx.input(|i| !i.raw.hovered_files.is_empty()) && !app.extracting;
     if !app.extracting
@@ -98,6 +102,30 @@ pub fn render(app: &mut Window, ctx: &egui::Context) {
                 preview::show(app, ui);
             }
         });
+}
+
+fn handle_shortcuts(app: &mut Window, ctx: &egui::Context) {
+    let (cmd_o, cmd_enter, esc) = ctx.input(|i| {
+        (
+            i.modifiers.command && i.key_pressed(egui::Key::O),
+            i.modifiers.command && i.key_pressed(egui::Key::Enter),
+            i.key_pressed(egui::Key::Escape),
+        )
+    });
+    if esc && app.extracting && !app.cancelling {
+        if let Some(job) = app.job.as_ref() {
+            job.cancel();
+            app.cancelling = true;
+        }
+        return;
+    }
+    if cmd_o && !app.extracting {
+        app.pick(ctx);
+        return;
+    }
+    if cmd_enter && app.can_extract() {
+        app.start(ctx, false);
+    }
 }
 
 fn header(app: &mut Window, ui: &mut egui::Ui, ctx: &egui::Context) {
