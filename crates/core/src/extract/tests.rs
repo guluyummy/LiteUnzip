@@ -202,6 +202,61 @@ fn planning_preserves_order_and_skips_metadata() {
 }
 
 #[test]
+fn retained_metadata_is_selectable_and_counts_toward_limits() {
+    let temp = sandbox();
+    let zip = archive(temp.path(), &["._a", "__MACOSX/b", "c/.DS_Store"]);
+    let dest = temp.path().join("out");
+    let mut options = ExtractOptions {
+        filter_metadata: false,
+        dry_run: true,
+        ..Default::default()
+    };
+    let run = |opts: &ExtractOptions| extract_archive(&zip, &dest, opts, |_, _| true);
+    let plan = run(&options).unwrap();
+    assert_eq!((plan.skipped, plan.total_bytes), (0, 21));
+    assert_eq!(
+        plan.paths,
+        ["bundle/._a", "bundle/__MACOSX/b", "bundle/c/.DS_Store"].map(PathBuf::from)
+    );
+    options.selected_paths = Some(vec![plan.paths[1].clone()]);
+    options.dry_run = false;
+    options.max_bytes = 20;
+    assert!(run(&options).is_err());
+    assert!(!dest.exists());
+    options.max_bytes = 21;
+    assert_eq!(run(&options).unwrap().total_bytes, 7);
+    assert_eq!(fs::read(dest.join(&plan.paths[1])).unwrap(), b"value-1");
+    assert!(!dest.join(&plan.paths[0]).exists());
+}
+
+#[test]
+fn metadata_paths_and_links_are_checked_with_either_setting() {
+    let temp = sandbox();
+    let dest = temp.path().join("out");
+    for link in [false, true] {
+        let zip = if link {
+            let path = temp.path().join("link.zip");
+            let mut writer = ZipWriter::new(File::create(&path).unwrap());
+            writer
+                .add_symlink("._link", "outside", SimpleFileOptions::default())
+                .unwrap();
+            writer.finish().unwrap();
+            path
+        } else {
+            archive(temp.path(), &["__MACOSX/../outside"])
+        };
+        for filter_metadata in [false, true] {
+            let options = ExtractOptions {
+                filter_metadata,
+                ..Default::default()
+            };
+            assert!(extract_archive(&zip, &dest, &options, |_, _| true).is_err());
+            assert!(!dest.exists());
+        }
+    }
+}
+
+#[test]
 fn same_raw_names_with_distinct_unicode_paths() {
     let temp = sandbox();
     let zip = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/duplicates.zip");

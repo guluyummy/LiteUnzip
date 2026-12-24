@@ -1,3 +1,5 @@
 /target/
 /.alma-snapshots/
 .DS_Store
+.claude/
+/PROGRESS.md

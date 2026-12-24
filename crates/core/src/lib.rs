@@ -18,6 +18,13 @@ pub enum ArchiveFormat {
     Zip,
     SevenZ,
     Rar,
+    Tar,
+    Gz,
+    Xz,
+    Bz2,
+    TarGz,
+    TarXz,
+    TarBz2,
 }
 
 /// A 7z or RAR index cannot be listed or previewed without a password.
@@ -31,7 +38,7 @@ impl std::fmt::Display for HeaderPasswordRequired {
 }
 impl std::error::Error for HeaderPasswordRequired {}
 
-fn identify(reader: &mut BufReader<File>) -> Result<ArchiveFormat> {
+fn identify(path: &Path, reader: &mut BufReader<File>) -> Result<ArchiveFormat> {
     use std::io::BufRead;
     let prefix = reader.fill_buf()?;
     if prefix.starts_with(b"7z\xbc\xaf\x27\x1c") {
@@ -40,28 +47,32 @@ fn identify(reader: &mut BufReader<File>) -> Result<ArchiveFormat> {
     if prefix.starts_with(b"Rar!\x1a\x07\x00") || prefix.starts_with(b"Rar!\x1a\x07\x01\x00") {
         return Ok(ArchiveFormat::Rar);
     }
-    // Self-extracting ZIPs may have arbitrary bytes before the first local header.
-    if !matches!(
+    if matches!(
         prefix.get(..4),
         Some(b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08" | b"PK\x06\x06")
     ) {
-        ZipIterable::try_new(&mut *reader, Default::default())
-            .context("无法识别的压缩格式，仅支持 ZIP、7z 和 RAR")?;
-        reader.rewind()?;
+        return Ok(ArchiveFormat::Zip);
     }
+    if let Some(format) = extract::streams::detect(path, reader)? {
+        return Ok(format);
+    }
+    // Self-extracting ZIPs may have arbitrary bytes before the first local header.
+    ZipIterable::try_new(&mut *reader, Default::default()).context("无法识别的压缩格式")?;
+    reader.rewind()?;
     Ok(ArchiveFormat::Zip)
 }
 
 pub fn detect_format(path: &Path) -> Result<ArchiveFormat> {
-    identify(&mut BufReader::new(File::open(path)?))
+    identify(path, &mut BufReader::new(File::open(path)?))
 }
 
 pub fn list_archive(path: &Path, encoding: Option<&str>) -> Result<Listing> {
     let mut reader = BufReader::new(File::open(path)?);
-    match identify(&mut reader)? {
+    match identify(path, &mut reader)? {
         ArchiveFormat::Zip => list_names_with_encoding(reader, encoding),
         ArchiveFormat::SevenZ => extract::list_seven(&mut reader, encoding),
         ArchiveFormat::Rar => extract::list_rar(path, encoding),
+        format => extract::streams::list(path, &mut reader, format, encoding),
     }
 }
 

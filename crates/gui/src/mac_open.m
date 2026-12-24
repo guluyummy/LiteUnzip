@@ -21,6 +21,8 @@ extern void zip_gui_open(const char *path);
         NSURL *url = [[items descriptorAtIndex:i] coerceToDescriptorType:typeFileURL].fileURLValue;
         if (!url.isFileURL || !url.fileSystemRepresentation) continue;
         zip_gui_open(url.fileSystemRepresentation);
+    }
+    if (items.numberOfItems > 0) {
         [NSApp unhide:nil];
         [NSApp activateIgnoringOtherApps:YES];
         for (NSWindow *window in NSApp.windows) {
@@ -29,7 +31,6 @@ extern void zip_gui_open(const char *path);
             [window makeKeyAndOrderFront:nil];
             break;
         }
-        break; // Single preview, same selection policy as window drops.
     }
 }
 @end

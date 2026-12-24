@@ -7,8 +7,8 @@ use zip_names::ArchiveFormat;
 const LABEL_COL_W: f32 = 46.0;
 
 pub fn show(app: &mut Window, ui: &mut egui::Ui) {
-    ui.add_enabled_ui(!app.extracting, |ui| controls(app, ui));
-    ui.add_space(8.0);
+    ui.add_enabled_ui(app.job.is_none(), |ui| controls(app, ui));
+    ui.add_space(4.0);
     path_list(app, ui);
 }
 
@@ -73,7 +73,7 @@ fn controls(app: &mut Window, ui: &mut egui::Ui) {
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut app.encoding, None, auto);
                     let mut choices = app.candidates.clone();
-                    for codec in ["UTF-8", "GBK", "GB18030", "Big5", "Shift_JIS"] {
+                    for &codec in crate::preferences::ENCODINGS {
                         if !choices.contains(&codec) {
                             choices.push(codec);
                         }
@@ -141,7 +141,7 @@ fn controls(app: &mut Window, ui: &mut egui::Ui) {
     }
 }
 
-fn path_list(app: &Window, ui: &mut egui::Ui) {
+fn path_list(app: &mut Window, ui: &mut egui::Ui) {
     let Some(plan) = &app.plan else {
         return;
     };
@@ -151,65 +151,129 @@ fn path_list(app: &Window, ui: &mut egui::Ui) {
         .fill(p.bg_surface)
         .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(tone::geometry::RADIUS_MD)
-        .inner_margin(Margin::symmetric(12, 9))
+        .inner_margin(Margin::symmetric(10, 4))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            let tree = &mut app.tree;
+            let editable = !app.finished && !app.extracting;
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(if app.finished {
+                if editable {
+                    let mut all = tree.count == plan.paths.len();
+                    if ui
+                        .add(
+                            egui::Checkbox::new(&mut all, "全选")
+                                .indeterminate(tree.count > 0 && tree.count < plan.paths.len()),
+                        )
+                        .changed()
+                    {
+                        tree.select(None, all);
+                    }
+                    ui.label(format!("{}/{}", tree.count, plan.paths.len()))
+                        .on_hover_text("勾选仅作用于当前压缩包，搜索不会更改选择");
+                } else {
+                    ui.label(if app.finished {
                         "已解压路径"
                     } else {
-                        "预计输出路径"
-                    })
-                    .size(tone::typography::TEXT_CAPTION)
-                    .color(p.ink)
-                    .strong(),
-                );
+                        "正在解压"
+                    });
+                }
                 if plan.skipped > 0 {
                     ui.label(
-                        RichText::new(format!("已忽略 {} 项元数据", plan.skipped))
+                        RichText::new(format!("忽略 {}", plan.skipped))
                             .size(tone::typography::TEXT_XS)
                             .color(p.ink_muted),
-                    );
+                    )
+                    .on_hover_text("已忽略系统元数据");
+                }
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut tree.query)
+                        .hint_text("搜索文件或目录")
+                        .desired_width(ui.available_width()),
+                );
+                if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
+                    response.request_focus();
+                }
+                if response.changed() {
+                    tree.filter();
                 }
             });
-            ui.add_space(2.0);
-            ui.separator();
-
-            let row_count = app.cached_rows.len();
+            if tree.visible.is_empty() && !plan.paths.is_empty() {
+                ui.label("未找到匹配项");
+                return;
+            }
+            let mut toggle = None;
+            let mut select = None;
+            ui.spacing_mut().interact_size.y = 22.0;
             egui::ScrollArea::vertical()
-                .id_salt("paths")
+                .id_salt(("paths", &app.path, &tree.query))
                 .auto_shrink([false, false])
-                .show_rows(ui, 22.0, row_count, |ui, range| {
-                    for i in range {
-                        let (path, is_dir) = &app.cached_rows[i];
+                .show_rows(ui, 22.0, tree.visible.len(), |ui, range| {
+                    for pos in range {
+                        let i = tree.visible[pos];
+                        let row = &tree.rows[i];
                         ui.horizontal(|ui| {
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(18.0, 20.0),
-                                Layout::left_to_right(Align::Center),
-                                |ui| {
-                                    ui.set_min_width(18.0);
-                                    ui.label(
-                                        RichText::new((i + 1).to_string())
-                                            .size(tone::typography::TEXT_XS)
-                                            .color(p.ink_faint),
-                                    );
-                                },
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.label(
+                                RichText::new((pos + 1).to_string())
+                                    .size(tone::typography::TEXT_XS)
+                                    .color(p.ink_faint),
                             );
-                            if *is_dir {
+                            ui.add_space(row.depth.min(9) as f32 * 12.0);
+                            if editable {
+                                let mut selected = row.selected;
+                                if ui
+                                    .add(
+                                        egui::Checkbox::without_text(&mut selected)
+                                            .indeterminate(row.partial),
+                                    )
+                                    .changed()
+                                {
+                                    select = Some((i, selected));
+                                }
+                            }
+                            if row.folder(i) {
+                                let expanded = row.expanded || !tree.query.trim().is_empty();
+                                if ui
+                                    .add_enabled(
+                                        tree.query.trim().is_empty(),
+                                        egui::Button::new(if expanded { "▾" } else { "▸" })
+                                            .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    toggle = Some(i);
+                                }
                                 icons::folder(ui, tone::geometry::ICON_SM, p.ink_muted);
                             } else {
                                 icons::file(ui, tone::geometry::ICON_SM, p.ink_muted);
                             }
-                            super::path_label(
+                            let response = super::path_label(
                                 ui,
-                                RichText::new(path)
+                                RichText::new(&row.name)
                                     .size(tone::typography::TEXT_CAPTION)
                                     .color(p.ink),
                             )
-                            .on_hover_text(path);
+                            .on_hover_ui(|ui| {
+                                let path: std::path::PathBuf =
+                                    plan.paths[row.source].iter().take(row.depth + 1).collect();
+                                ui.label(path.display().to_string());
+                            });
+                            if response.interact(egui::Sense::click()).clicked() {
+                                if row.folder(i) && tree.query.trim().is_empty() {
+                                    toggle = Some(i);
+                                } else if editable {
+                                    select = Some((i, !row.selected));
+                                }
+                            }
                         });
                     }
                 });
+            if let Some(i) = toggle {
+                tree.rows[i].expanded = !tree.rows[i].expanded;
+                tree.filter();
+            }
+            if let Some((i, value)) = select {
+                tree.select(Some(i), value);
+            }
         });
 }

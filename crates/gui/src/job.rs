@@ -17,7 +17,10 @@ pub struct Request {
     pub destination: PathBuf,
     pub encoding: Option<&'static str>,
     pub password: Zeroizing<String>,
+    pub filter_metadata: bool,
+    pub collapse_duplicate_dirs: bool,
     pub preview: bool,
+    pub selected_paths: Option<Vec<PathBuf>>,
 }
 
 #[derive(Debug)]
@@ -37,6 +40,7 @@ struct State {
 
 pub struct Job {
     state: Arc<State>,
+    started: Instant,
     result: Option<Receiver<Outcome>>,
 }
 
@@ -69,6 +73,7 @@ impl Job {
         }
         Self {
             state,
+            started: Instant::now(),
             result: Some(rx),
         }
     }
@@ -93,6 +98,10 @@ impl Job {
         // The total is fixed once copying starts. Read done first to observe its total.
         let done = self.state.done.load(Ordering::Acquire);
         (done, self.state.total.load(Ordering::Relaxed))
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
     }
 
     pub fn cancel(&self) {
@@ -125,9 +134,16 @@ fn run(request: Request, state: &State, ctx: &egui::Context) -> Outcome {
         Err(err) => return Outcome::Error(format!("{err:#}")),
     };
     let options = ExtractOptions {
-        encoding: request.encoding,
+        encoding: if format == ArchiveFormat::Zip {
+            request.encoding
+        } else {
+            None
+        },
+        filter_metadata: request.filter_metadata,
+        collapse_duplicate_dirs: request.collapse_duplicate_dirs,
         password: (!request.password.is_empty()).then_some(request.password.as_bytes()),
         dry_run: request.preview,
+        selected_paths: request.selected_paths,
         ..Default::default()
     };
     let mut last_frame = Instant::now();
@@ -186,7 +202,10 @@ mod tests {
             path: path.to_owned(),
             destination: path.parent().unwrap().join("out"),
             encoding: None,
+            filter_metadata: true,
+            collapse_duplicate_dirs: false,
             password: Zeroizing::new(password.to_owned()),
+            selected_paths: None,
             preview,
         }
     }

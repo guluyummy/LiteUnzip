@@ -39,6 +39,62 @@ fn solid(path: &Path, copy: bool) {
 }
 
 #[test]
+fn selection_preserves_solid_block_budget_and_wrapper() {
+    let tmp = sandbox();
+    let path = tmp.path().join("solid.7z");
+    solid(&path, false);
+    let dest = tmp.path().join("out");
+    let mut options = ExtractOptions {
+        selected_paths: Some(vec![]),
+        ..Default::default()
+    };
+    assert!(
+        extract_archive(&path, &dest, &options, |_, _| true)
+            .unwrap()
+            .paths
+            .is_empty()
+    );
+    assert!(!dest.exists());
+    options.selected_paths = Some(vec!["solid/乙".into()]);
+    options.max_bytes = 13;
+    assert!(extract_archive(&path, &dest, &options, |_, _| true).is_err());
+    options.max_bytes = 14;
+    let plan = extract_archive(&path, &dest, &options, |_, _| true).unwrap();
+    assert_eq!(plan.total_bytes, 3);
+    assert_eq!(plan.paths, options.selected_paths.unwrap());
+    assert_eq!(fs::read(dest.join("solid/乙")).unwrap(), b"two");
+    assert_eq!(fs::read_dir(dest.join("solid")).unwrap().count(), 1);
+}
+
+#[test]
+fn rar_selection_skips_unselected_payload() {
+    // RAR5 stored entries with single-byte variable-length integers.
+    let mut bytes = b"Rar!\x1a\x07\x01\0".to_vec();
+    fn block(out: &mut Vec<u8>, header: &[u8]) {
+        out.extend_from_slice(&crc32fast::hash(header).to_le_bytes());
+        out.extend_from_slice(header);
+    }
+    block(&mut bytes, &[3, 1, 0, 0]);
+    for byte in b"ab" {
+        block(&mut bytes, &[10, 2, 2, 1, 0, 1, 32, 0, 0, 1, *byte]);
+        bytes.push(*byte);
+    }
+    block(&mut bytes, &[3, 5, 0, 0]);
+    let tmp = sandbox();
+    let path = tmp.path().join("pair.rar");
+    fs::write(&path, bytes).unwrap();
+    let dest = tmp.path().join("out");
+    let options = ExtractOptions {
+        selected_paths: Some(vec!["pair/b".into()]),
+        ..Default::default()
+    };
+    let plan = extract_archive(&path, &dest, &options, |_, _| true).unwrap();
+    assert_eq!(plan.paths, options.selected_paths.unwrap());
+    assert_eq!(fs::read(dest.join("pair/b")).unwrap(), b"b");
+    assert!(!dest.join("pair/a").exists());
+}
+
+#[test]
 fn solid_order_and_empty_entries_across_blocks() {
     let tmp = sandbox();
     let path = tmp.path().join("bundle.zip");

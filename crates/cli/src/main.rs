@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
-/// 列出 ZIP、7z 或 RAR 文件名、预览路径或安全解压。直接传路径只列出名称。
+/// 列出 ZIP、7z、RAR、TAR、GZ、XZ、BZ2 或压缩 TAR 文件名、预览路径或安全解压。直接传路径只列出名称。
 #[derive(Parser)]
 #[command(
     version,
@@ -18,7 +18,7 @@ static CANCELLED: AtomicBool = AtomicBool::new(false);
     subcommand_precedence_over_arg = true
 )]
 struct Args {
-    /// ZIP、7z 或 RAR 文件路径（只读列表）
+    /// ZIP、7z、RAR、TAR、GZ、XZ、BZ2 或压缩 TAR 文件路径（只读列表）
     #[arg(required = true)]
     archive: Option<PathBuf>,
     /// 指定 ZIP 中未声明编码的文件名所用的编码（如 GBK、Big5、Shift_JIS）
@@ -48,6 +48,18 @@ enum Command {
 
 #[derive(clap::Args)]
 struct Settings {
+    /// 选择完整预览中相对输出父目录的条目路径，可重复使用
+    #[arg(long = "select")]
+    selected_paths: Option<Vec<PathBuf>>,
+    /// 折叠连续同名的顶层目录
+    #[arg(long)]
+    collapse_duplicate_dirs: bool,
+    /// 保留 macOS 元数据（__MACOSX、.DS_Store 和 ._*）
+    #[arg(long, alias = "no-filter-metadata")]
+    keep_metadata: bool,
+    /// 始终解压到压缩包同名目录，合并重复的同名顶层目录
+    #[arg(long)]
+    named_folder: bool,
     /// 在终端隐藏输入压缩包密码，不接受命令行明文
     #[arg(long, conflicts_with = "password_stdin")]
     password: bool,
@@ -158,7 +170,7 @@ fn run() -> anyhow::Result<()> {
     let command = match (args.archive, args.command) {
         (Some(archive), None) => Command::List { archive },
         (None, Some(command)) => command,
-        _ => anyhow::bail!("请指定一个 ZIP 或 7z 文件，子命令应放在文件路径前"),
+        _ => anyhow::bail!("请指定压缩文件，子命令应放在文件路径前"),
     };
     match command {
         Command::List { archive } => {
@@ -202,6 +214,10 @@ fn run() -> anyhow::Result<()> {
                 dry_run,
                 password: password.as_ref().map(|p| p.as_slice()),
                 max_bytes: settings.max_bytes.unwrap_or(defaults.max_bytes),
+                selected_paths: settings.selected_paths,
+                collapse_duplicate_dirs: settings.collapse_duplicate_dirs,
+                filter_metadata: !settings.keep_metadata,
+                named_folder: settings.named_folder,
                 max_entries: settings.max_entries.unwrap_or(defaults.max_entries),
             };
             ctrlc::set_handler(|| CANCELLED.store(true, Ordering::Relaxed))?;

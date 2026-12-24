@@ -11,12 +11,26 @@ pub fn show(app: &mut Window, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let p = tone::palette(&ctx);
 
+    let batch = app.queue.active();
     if app.extracting {
         let job = app.job.as_ref().unwrap();
         let (done, total) = job.progress();
+        let timing = estimate(done, total, job.elapsed().as_secs_f64());
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
         ui.horizontal(|ui| {
+            if batch {
+                queue_menu(app, ui);
+            }
+            ui.label(
+                RichText::new(timing)
+                    .size(tone::typography::TEXT_XS)
+                    .color(p.ink),
+            );
+        });
+        ui.horizontal(|ui| {
+            let remaining = if batch { 154.0 } else { 78.0 };
             let text = if total == 0 {
-                "正在准备解压…".to_owned()
+                "正在准备解压…".into()
             } else {
                 format!(
                     "{} / {} · {}%",
@@ -27,35 +41,12 @@ pub fn show(app: &mut Window, ui: &mut egui::Ui) {
             };
             ui.add(
                 egui::ProgressBar::new(done as f32 / total.max(1) as f32)
-                    .desired_width((ui.available_width() - 78.0).max(120.0))
+                    .desired_width((ui.available_width() - remaining).max(90.0))
                     .desired_height(22.0)
                     .fill(p.primary)
-                    .text(
-                        RichText::new(text)
-                            .size(tone::typography::TEXT_XS)
-                            .color(p.ink_on_primary)
-                            .monospace(),
-                    ),
+                    .text(RichText::new(text).size(tone::typography::TEXT_XS)),
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        !app.cancelling,
-                        tone::secondary_button(
-                            if app.cancelling {
-                                "取消中…"
-                            } else {
-                                "取消"
-                            },
-                            p,
-                        ),
-                    )
-                    .clicked()
-                {
-                    job.cancel();
-                    app.cancelling = true;
-                }
-            });
+            cancel_buttons(app, ui, batch);
         });
         return;
     }
@@ -81,26 +72,36 @@ pub fn show(app: &mut Window, ui: &mut egui::Ui) {
         egui::Vec2::new(ui.available_width(), 30.0),
         Layout::left_to_right(Align::Center),
         |ui| {
-            if let Some(plan) = &app.plan {
-                let (text, color) = if app.finished {
-                    icons::check(ui, tone::geometry::ICON_SM, p.success_ink);
-                    ("解压完成", p.success_ink)
-                } else if plan.paths.is_empty() {
-                    ("没有可解压的文件", p.ink_muted)
-                } else {
-                    ("解压预览", p.ink)
-                };
-                ui.label(
-                    RichText::new(text)
-                        .size(tone::typography::TEXT_CAPTION)
-                        .strong()
-                        .color(color),
-                );
-                ui.label(
-                    RichText::new(&app.cached_summary)
-                        .size(tone::typography::TEXT_CAPTION)
-                        .color(p.ink_muted),
-                );
+            if batch || !app.queue.history.is_empty() {
+                queue_menu(app, ui);
+            }
+            if batch {
+                if app.job.is_some() {
+                    ui.spinner();
+                }
+                cancel_buttons(app, ui, true);
+            } else if let Some(plan) = &app.plan {
+                if app.queue.history.is_empty() {
+                    let (text, color) = if app.finished {
+                        icons::check(ui, tone::geometry::ICON_SM, p.success_ink);
+                        ("解压完成", p.success_ink)
+                    } else if plan.paths.is_empty() {
+                        ("没有可解压的文件", p.ink_muted)
+                    } else {
+                        ("解压预览", p.ink)
+                    };
+                    ui.label(
+                        RichText::new(text)
+                            .size(tone::typography::TEXT_CAPTION)
+                            .strong()
+                            .color(color),
+                    );
+                    ui.label(
+                        RichText::new(&app.cached_summary)
+                            .size(tone::typography::TEXT_CAPTION)
+                            .color(p.ink_muted),
+                    );
+                }
             } else if app.job.is_some() {
                 ui.spinner();
                 ui.label(
@@ -118,7 +119,11 @@ pub fn show(app: &mut Window, ui: &mut egui::Ui) {
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if app.finished {
+                if app.job.is_some() {
+                    if !batch {
+                        cancel_buttons(app, ui, false);
+                    }
+                } else if app.finished {
                     #[cfg(target_os = "macos")]
                     let reveal_label = "在 Finder 中显示";
                     #[cfg(not(target_os = "macos"))]
@@ -129,14 +134,32 @@ pub fn show(app: &mut Window, ui: &mut egui::Ui) {
                     if ui.add(tone::secondary_button("重新预览", p)).clicked() {
                         app.start(&ctx, true);
                     }
-                } else if app.plan.is_none() && app.job.is_none() && !app.locked {
+                } else if app.locked && app.plan.is_none() {
+                    // The unlock form owns the primary action.
+                } else if app.plan.is_none() {
                     if ui.add(tone::secondary_button("重新预览", p)).clicked() {
                         app.start(&ctx, true);
                     }
                 } else {
                     let ready = app.can_extract();
                     if ui
-                        .add_enabled(ready, tone::primary_button("智能解压", p))
+                        .add_enabled(
+                            ready,
+                            tone::primary_button(
+                                if batch {
+                                    "批量解压"
+                                } else if app
+                                    .plan
+                                    .as_ref()
+                                    .is_some_and(|pl| app.tree.count < pl.paths.len())
+                                {
+                                    "解压所选"
+                                } else {
+                                    "智能解压"
+                                },
+                                p,
+                            ),
+                        )
                         .clicked()
                     {
                         app.start(&ctx, false);
@@ -145,4 +168,127 @@ pub fn show(app: &mut Window, ui: &mut egui::Ui) {
             });
         },
     );
+}
+
+fn cancel_buttons(app: &mut Window, ui: &mut egui::Ui, batch: bool) {
+    let p = tone::palette(ui.ctx());
+    let ctx = ui.ctx().clone();
+    let label = if app.cancelling {
+        "取消中…"
+    } else if batch {
+        "取消当前"
+    } else {
+        "取消"
+    };
+    if ui
+        .add_enabled(!app.cancelling, tone::secondary_button(label, p))
+        .clicked()
+    {
+        app.cancel(&ctx, false);
+    }
+    if batch
+        && ui
+            .add_enabled(
+                !app.queue.pending.is_empty(),
+                tone::secondary_button("取消全部", p),
+            )
+            .clicked()
+    {
+        app.cancel(&ctx, true);
+    }
+}
+
+fn queue_menu(app: &mut Window, ui: &mut egui::Ui) {
+    use crate::queue::Status;
+    let q = &app.queue;
+    let failed = q
+        .history
+        .iter()
+        .filter(|(_, s)| matches!(s, Status::Failed(_)))
+        .count();
+    let n = q.history.len() + usize::from(q.active());
+    let title = if q.active() && failed > 0 {
+        format!("{n}/{} · 失败 {failed}", n + q.pending.len())
+    } else if q.active() {
+        format!("队列 {n}/{}", n + q.pending.len())
+    } else if failed > 0 {
+        format!("失败 {failed}/{n}")
+    } else {
+        let done = q
+            .history
+            .iter()
+            .filter(|(_, s)| matches!(s, Status::Done(_)))
+            .count();
+        format!("完成 {done}/{n}")
+    };
+    let mut reveal = None;
+    ui.menu_button(title, |ui| {
+        ui.set_width(280.0);
+        egui::ScrollArea::vertical()
+            .max_height(145.0)
+            .show(ui, |ui| {
+                if q.active() {
+                    ui.label(format!("当前 · {}", app.display_name()));
+                    if let Some(dir) = &q.destination {
+                        ui.label(format!("统一解压到 {}", dir.display()));
+                    } else {
+                        ui.label("分别解压到各压缩包所在目录");
+                    }
+                }
+                for path in &q.pending {
+                    ui.add(
+                        egui::Label::new(format!(
+                            "等待 · {}",
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        ))
+                        .truncate(),
+                    )
+                    .on_hover_text(path.display().to_string());
+                }
+                for (path, status) in q.history.iter().rev() {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    match status {
+                        Status::Done(target) => {
+                            if ui
+                                .link(format!("完成 · {name} · 在 Finder 中显示"))
+                                .on_hover_text(target.display().to_string())
+                                .clicked()
+                            {
+                                reveal = Some(target.clone());
+                                ui.close();
+                            }
+                        }
+                        Status::Failed(message) => {
+                            ui.label(format!("失败 · {name} · {message}"));
+                        }
+                        Status::Cancelled => {
+                            ui.label(format!("已取消 · {name}"));
+                        }
+                    }
+                }
+            });
+    });
+    if let Some(target) = reveal {
+        app.reveal(target);
+    }
+}
+
+fn estimate(done: u64, total: u64, seconds: f64) -> String {
+    if done == 0 || seconds <= 0.0 {
+        return "正在估算速度和剩余时间…".into();
+    }
+    let rate = done as f64 / seconds;
+    let left = (total.saturating_sub(done) as f64 / rate).ceil() as u64;
+    format!(
+        "{}/s · 剩余 {}:{:02}",
+        format_bytes(rate.round() as u64),
+        left / 60,
+        left % 60
+    )
+}
+
+#[test]
+fn estimates_time_only_after_progress() {
+    assert!(estimate(0, 1024, 2.0).contains("估算"));
+    assert_eq!(estimate(2048, 65536, 2.0), "1.0 KiB/s · 剩余 1:02");
 }

@@ -5,8 +5,11 @@ mod icons;
 mod job;
 #[cfg(any(target_os = "macos", test))]
 mod mac_open;
+mod preferences;
+mod queue;
 mod state;
 mod tone;
+mod tree;
 mod views;
 
 use eframe::egui;
@@ -19,7 +22,7 @@ fn main() -> eframe::Result {
     let initial = std::env::args_os()
         .skip(1)
         .map(PathBuf::from)
-        .find(|p| p.is_file());
+        .filter(|p| p.is_file());
     #[cfg(target_os = "macos")]
     let icon = std::env::current_exe()
         .ok()
@@ -57,9 +60,19 @@ fn main() -> eframe::Result {
             }
             tone::apply(ctx);
             let mut app = Window::default();
-            if let Some(path) = initial {
-                app.open(ctx, path);
+            match preferences::Preferences::load() {
+                Ok(prefs) => {
+                    ctx.set_theme(prefs.theme);
+                    app.prefs = prefs;
+                }
+                Err(err) => {
+                    rfd::MessageDialog::new()
+                        .set_title("无法读取偏好设置")
+                        .set_description(format!("将使用默认设置。{err}"))
+                        .show();
+                }
             }
+            app.open_many(ctx, initial);
             Ok(Box::new(app))
         }),
     )

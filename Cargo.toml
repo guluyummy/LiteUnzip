@@ -2,3 +2,7 @@
 members = ["crates/core", "crates/cli", "crates/gui"]
 default-members = ["crates/cli"]
 resolver = "3"
+
+# Avoid reading beyond libunrar's variable-length volume name. See vendor/unrar-ng-0.7.7/PATCH.md.
+[patch.crates-io]
+unrar-ng = { path = "vendor/unrar-ng-0.7.7" }

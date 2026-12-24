@@ -31,26 +31,34 @@ fn path_label(ui: &mut egui::Ui, text: RichText) -> egui::Response {
 }
 
 pub fn render(app: &mut Window, ctx: &egui::Context) {
-    app.receive(ctx);
     #[cfg(target_os = "macos")]
     crate::mac_open::dispatch(app, ctx);
     let p = tone::palette(ctx);
 
-    if app.extracting && ctx.input(|i| i.viewport().close_requested()) {
+    if app.job.is_some() && ctx.input(|i| i.viewport().close_requested()) {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         app.closing = true;
-        app.cancelling = true;
-        app.job.as_ref().unwrap().cancel();
+        app.cancel(ctx, true);
     }
 
-    handle_shortcuts(app, ctx);
-
-    let hover = ctx.input(|i| !i.raw.hovered_files.is_empty()) && !app.extracting;
-    if !app.extracting
-        && let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()))
-    {
-        app.open(ctx, path);
+    let hover = ctx.input(|i| !i.raw.hovered_files.is_empty()) && !app.closing;
+    let dropped = ctx.input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .filter_map(|f| f.path.clone())
+            .collect::<Vec<_>>()
+    });
+    app.open_many(ctx, dropped);
+    app.receive(ctx);
+    if !app.editor.is_open() && !app.closing {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            app.editor.open(&app.prefs);
+        } else {
+            handle_shortcuts(app, ctx);
+        }
     }
+    let editing = app.editor.is_open();
 
     let loaded = app.is_loaded();
     if loaded {
@@ -61,7 +69,12 @@ pub fn render(app: &mut Window, ctx: &egui::Context) {
                     .fill(p.bg_surface)
                     .inner_margin(Margin::symmetric(14, 10)),
             )
-            .show(ctx, |ui| footer::show(app, ui));
+            .show(ctx, |ui| {
+                if editing {
+                    ui.disable();
+                }
+                footer::show(app, ui);
+            });
     }
 
     egui::CentralPanel::default()
@@ -71,6 +84,9 @@ pub fn render(app: &mut Window, ctx: &egui::Context) {
                 .inner_margin(Margin::symmetric(14, 12)),
         )
         .show(ctx, |ui| {
+            if editing {
+                ui.disable();
+            }
             if !loaded {
                 empty::show(app, ui, hover);
                 return;
@@ -88,20 +104,45 @@ pub fn render(app: &mut Window, ctx: &egui::Context) {
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.label(
-                            RichText::new("松开以更换压缩包")
-                                .size(tone::typography::TEXT_XS)
-                                .color(p.ink),
+                            RichText::new(if app.queuing() {
+                                "松开以加入队列"
+                            } else {
+                                "松开以预览压缩包 · 支持多选"
+                            })
+                            .size(tone::typography::TEXT_XS)
+                            .color(p.ink),
                         );
                     });
                 ui.add_space(4.0);
             }
 
             if app.locked && app.plan.is_none() {
-                unlock::show(app, ui);
+                ui.add_enabled_ui(app.job.is_none(), |ui| unlock::show(app, ui));
             } else {
                 preview::show(app, ui);
             }
         });
+    if app.editor.is_open() {
+        let old = app.prefs.clone();
+        if app.editor.show(ctx, &mut app.prefs) {
+            app.preferences_changed(ctx, &old);
+        }
+    }
+    if !app.editor.is_open() && std::mem::take(&mut app.close_pending) && app.prefs.close_on_finish
+    {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+fn settings_button(app: &mut Window, ui: &mut egui::Ui) {
+    let p = tone::palette(ui.ctx());
+    if ui
+        .add_enabled(!app.closing, tone::secondary_button("偏好设置", p))
+        .on_hover_text("偏好设置  ⌘,")
+        .clicked()
+    {
+        app.editor.open(&app.prefs);
+    }
 }
 
 fn handle_shortcuts(app: &mut Window, ctx: &egui::Context) {
@@ -112,14 +153,11 @@ fn handle_shortcuts(app: &mut Window, ctx: &egui::Context) {
             i.key_pressed(egui::Key::Escape),
         )
     });
-    if esc && app.extracting && !app.cancelling {
-        if let Some(job) = app.job.as_ref() {
-            job.cancel();
-            app.cancelling = true;
-        }
+    if esc && (app.job.is_some() || app.queue.active()) && !app.cancelling {
+        app.cancel(ctx, false);
         return;
     }
-    if cmd_o && !app.extracting {
+    if cmd_o && !app.closing {
         app.pick(ctx);
         return;
     }
@@ -131,7 +169,7 @@ fn handle_shortcuts(app: &mut Window, ctx: &egui::Context) {
 fn header(app: &mut Window, ui: &mut egui::Ui, ctx: &egui::Context) {
     let p = tone::palette(ctx);
     let badge = app.format_badge();
-    let btn_w = 64.0;
+    let btn_w = 128.0 + ui.spacing().item_spacing.x;
     let badge_w = badge
         .as_ref()
         .map_or(0.0, |b| (b.chars().count() as f32 * 7.5 + 16.0).max(34.0));
@@ -175,11 +213,15 @@ fn header(app: &mut Window, ui: &mut egui::Ui, ctx: &egui::Context) {
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
-                .add_enabled(!app.extracting, tone::secondary_button("换文件", p))
+                .add_enabled(
+                    !app.closing,
+                    tone::secondary_button(if app.queuing() { "添加" } else { "换文件" }, p),
+                )
                 .clicked()
             {
                 app.pick(ctx);
             }
+            settings_button(app, ui);
         });
     });
 }

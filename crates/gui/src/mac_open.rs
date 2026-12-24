@@ -6,17 +6,17 @@ use std::path::PathBuf;
 
 #[derive(Default)]
 struct Inbox {
-    pending: Option<PathBuf>,
+    pending: Vec<PathBuf>,
     #[cfg(target_os = "macos")]
     context: Option<egui::Context>,
 }
 
 impl Inbox {
-    fn take_ready(&mut self, window: &Window) -> Option<PathBuf> {
-        if window.extracting || window.closing {
-            return None;
+    fn take_ready(&mut self, window: &Window) -> Vec<PathBuf> {
+        if window.closing {
+            return Vec::new();
         }
-        self.pending.take()
+        std::mem::take(&mut self.pending)
     }
 }
 
@@ -38,7 +38,7 @@ mod native {
         // NSURL owns the NUL-terminated bytes for the duration of the callback.
         let path = OsStr::from_bytes(unsafe { CStr::from_ptr(path) }.to_bytes()).to_owned();
         let ctx = INBOX.with_borrow_mut(|inbox| {
-            inbox.pending = Some(path.into());
+            inbox.pending.push(path.into());
             inbox.context.clone()
         });
         if let Some(ctx) = ctx {
@@ -51,7 +51,7 @@ mod native {
         let name = std::ffi::CString::new("/tmp/中文 100%.7z").unwrap();
         unsafe { zip_gui_open(name.as_ptr()) };
         drop(name);
-        let received = INBOX.with_borrow_mut(|inbox| inbox.pending.take());
+        let received = INBOX.with_borrow_mut(|inbox| inbox.pending.pop());
         assert_eq!(received, Some("/tmp/中文 100%.7z".into()));
     }
 
@@ -68,10 +68,10 @@ mod native {
             inbox.context.get_or_insert_with(|| ctx.clone());
             inbox.take_ready(window)
         });
-        if let Some(path) = path {
+        if !path.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            window.open(ctx, path);
+            window.open_many(ctx, path);
         }
     }
 }
@@ -79,22 +79,17 @@ mod native {
 pub use native::*;
 
 #[test]
-fn cold_open_and_latest_busy_request_are_consumed_once() {
-    let mut inbox = Inbox {
-        pending: Some("cold.zip".into()),
-        ..Default::default()
-    };
+fn cold_and_busy_opens_are_delivered_in_order_once() {
+    let mut inbox = Inbox::default();
     let mut window = Window::default();
-    assert_eq!(inbox.take_ready(&window), Some("cold.zip".into()));
+    inbox.pending.push("cold.zip".into());
+    assert_eq!(inbox.take_ready(&window), [PathBuf::from("cold.zip")]);
     window.extracting = true;
-    for name in ["a.rar", "中文 b.7z"] {
-        inbox.pending = Some(name.into());
-        assert_eq!(inbox.take_ready(&window), None);
-    }
-    window.extracting = false;
-    assert_eq!(inbox.take_ready(&window), Some("中文 b.7z".into()));
-    assert_eq!(inbox.take_ready(&window), None);
+    let paths = [PathBuf::from("a.rar"), PathBuf::from("中文 b.7z")];
+    inbox.pending.extend(paths.clone());
+    assert_eq!(inbox.take_ready(&window), paths);
+    assert!(inbox.take_ready(&window).is_empty());
     window.closing = true;
-    inbox.pending = Some("ignored.zip".into());
-    assert!(inbox.take_ready(&window).is_none());
+    inbox.pending.push("ignored.zip".into());
+    assert!(inbox.take_ready(&window).is_empty());
 }

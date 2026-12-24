@@ -1,6 +1,35 @@
 use super::*;
 use std::io::Cursor;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+
 use unrar::{Archive as UnrarArchive, VolumeInfo, error::Code};
+
+const CHUNK_BYTES: usize = 64 * 1024;
+
+struct EntryReader {
+    chunks: Receiver<Vec<u8>>,
+    current: Cursor<Vec<u8>>,
+    eof: bool,
+    failed: bool,
+}
+
+impl Read for EntryReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.eof || buf.is_empty() {
+            return Ok(0);
+        }
+        if self.current.position() == self.current.get_ref().len() as u64 {
+            let Ok(chunk) = self.chunks.recv() else {
+                // A disconnect without an end marker means decoding failed.
+                self.failed = true;
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            };
+            self.eof = chunk.is_empty();
+            self.current = Cursor::new(chunk);
+        }
+        self.current.read(buf)
+    }
+}
 
 pub(super) struct Rar {
     open_path: PathBuf,
@@ -167,7 +196,36 @@ impl Rar {
         items: &[Item],
         mut consume: impl FnMut(usize, &mut dyn Read) -> Result<()>,
     ) -> Result<()> {
-        const MAX_RAR_ENTRY_BYTES: u64 = 1 << 30;
+        // Keep the native handle on one thread and progress/staging on the caller.
+        // A rendezvous channel bounds read-ahead even for very large callbacks.
+        std::thread::scope(|scope| {
+            let (tx, rx) = sync_channel(0);
+            let worker = std::thread::Builder::new()
+                .name("rar-decoder".into())
+                .spawn_scoped(scope, move || self.decode(items, tx))?;
+            for (i, chunks) in rx {
+                let mut reader = EntryReader {
+                    chunks,
+                    current: Cursor::default(),
+                    eof: false,
+                    failed: false,
+                };
+                let result = consume(i, &mut reader);
+                if reader.failed {
+                    // Report the native error from join instead of UnexpectedEof.
+                    break;
+                }
+                // Early return drops both receivers before scope joins the worker.
+                result?;
+                ensure!(reader.eof, "RAR 条目未完整读取");
+            }
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("RAR 解码线程异常"))?
+        })
+    }
+
+    fn decode(self, items: &[Item], entries: SyncSender<(usize, Receiver<Vec<u8>>)>) -> Result<()> {
         let has_password = self.password.is_some();
         let mut archive = open_archive(&self.open_path, &self.password)
             .open_for_processing()
@@ -188,26 +246,37 @@ impl Rar {
                 i += 1;
                 continue;
             }
+            let (tx, rx) = sync_channel(0);
+            if entries.send((i, rx)).is_err() {
+                return Ok(());
+            }
             if item.directory {
-                consume(i, &mut std::io::empty())?;
                 archive = header
                     .skip()
                     .map_err(|err| map_header_error(err, has_password))?;
             } else {
-                ensure!(
-                    item.size <= MAX_RAR_ENTRY_BYTES,
-                    "单个 RAR 条目超过 1 GiB 内存安全上限"
-                );
-                let (data, next) = header.read().map_err(|err| match err.code {
+                // Planning budgets declared sizes and consume checks each chunk before writing.
+                let mut cancelled = false;
+                let next = header.read_chunks(|bytes| {
+                    cancelled = bytes
+                        .chunks(CHUNK_BYTES)
+                        .any(|chunk| tx.send(chunk.to_vec()).is_err());
+                    !cancelled
+                });
+                if cancelled {
+                    return Ok(());
+                }
+                archive = next.map_err(|err| match err.code {
                     Code::BadPassword | Code::MissingPassword => {
                         anyhow::anyhow!("密码错误或加密数据损坏")
                     }
                     Code::EOpen => anyhow::anyhow!("缺少后续 RAR 分卷，请确认所有分卷完整"),
                     _ => anyhow::anyhow!(err).context("读取 RAR 压缩条目失败"),
                 })?;
-                let mut cursor = Cursor::new(data);
-                consume(i, &mut cursor)?;
-                archive = next;
+            }
+            // Signal EOF only after libunrar has verified the entry.
+            if tx.send(Vec::new()).is_err() {
+                return Ok(());
             }
             i += 1;
         }
@@ -308,6 +377,26 @@ mod tests {
         split_before: bool,
         split_after: bool,
     ) -> Vec<u8> {
+        let mut out = rar5_file_header(
+            name,
+            payload.len() as u64,
+            full_unpacked_size,
+            full_crc,
+            split_before,
+            split_after,
+        );
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn rar5_file_header(
+        name: &str,
+        packed_size: u64,
+        full_unpacked_size: u64,
+        full_crc: u32,
+        split_before: bool,
+        split_after: bool,
+    ) -> Vec<u8> {
         let mut header_flags = 0x0002; // has data area
         if split_before {
             header_flags |= 0x0008;
@@ -325,9 +414,7 @@ mod tests {
         rar5_vint(name.len() as u64, &mut body);
         body.extend_from_slice(name.as_bytes());
 
-        let mut out = rar5_block(2, header_flags, Some(payload.len() as u64), &body);
-        out.extend_from_slice(payload);
-        out
+        rar5_block(2, header_flags, Some(packed_size), &body)
     }
 
     fn rar5_main_block(archive_flags: u64, volume_number: Option<u64>) -> Vec<u8> {
@@ -343,6 +430,121 @@ mod tests {
         let mut body = Vec::new();
         rar5_vint(u64::from(next_volume), &mut body);
         rar5_block(5, 0, None, &body)
+    }
+
+    // Generate and verify large entries without allocating the whole fixture.
+    fn stored_rar(mib: usize, corrupt: bool) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let path = dir.join("large.rar");
+        let mut file = File::create(&path).unwrap();
+        file.write_all(b"Rar!\x1a\x07\x01\x00").unwrap();
+        file.write_all(&rar5_main_block(0, None)).unwrap();
+        let block = [0x5a; CHUNK_BYTES];
+        let size = mib << 20;
+        let mut hash = crc32fast::Hasher::new();
+        for _ in 0..size / block.len() {
+            hash.update(&block);
+        }
+        let header = rar5_file_header(
+            "large.bin",
+            size as u64,
+            size as u64,
+            hash.finalize() ^ u32::from(corrupt),
+            false,
+            false,
+        );
+        file.write_all(&header).unwrap();
+        for _ in 0..size / block.len() {
+            file.write_all(&block).unwrap();
+        }
+        file.write_all(&rar5_end_block(false)).unwrap();
+        (tmp, path, dir.join("out"))
+    }
+
+    #[test]
+    fn rar5_cancel_before_bad_crc_and_clean_stage() {
+        let (_tmp, path, out) = stored_rar(4, true);
+        let mut first = 0;
+        let err = crate::extract_archive(&path, &out, &ExtractOptions::default(), |done, _| {
+            first = done;
+            done == 0
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("已取消解压"), "{err:#}");
+        assert!((1..=CHUNK_BYTES as u64).contains(&first));
+        assert!(!out.exists());
+
+        std::fs::create_dir(&out).unwrap();
+        let mut last = 0;
+        let err = crate::extract_archive(&path, &out, &ExtractOptions::default(), |done, _| {
+            last = done;
+            true
+        })
+        .unwrap_err();
+        assert_eq!(last, 4 << 20);
+        assert!(err.to_string().contains("读取 RAR 压缩条目失败"), "{err:#}");
+        assert_eq!(std::fs::read_dir(out).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn rar5_streamed_size_budget() {
+        let (_tmp, path, out) = stored_rar(1, false);
+        let options = ExtractOptions {
+            max_bytes: (1 << 20) - 1,
+            ..Default::default()
+        };
+        let err = crate::extract_archive(&path, &out, &options, |_, _| true).unwrap_err();
+        assert!(err.to_string().contains("解压总量超过限制"), "{err:#}");
+        assert!(!out.exists());
+
+        let exact = ExtractOptions {
+            max_bytes: 1 << 20,
+            ..options
+        };
+        let plan = crate::extract_archive(&path, &out, &exact, |_, _| true).unwrap();
+        assert_eq!(plan.total_bytes, exact.max_bytes);
+    }
+
+    #[test]
+    fn rar5_rejects_short_output_before_publish() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("short.rar");
+        let out = tmp.path().join("out");
+        let payload = b"short";
+        let mut bytes = Vec::from(&b"Rar!\x1a\x07\x01\x00"[..]);
+        bytes.extend(rar5_main_block(0, None));
+        bytes.extend(rar5_file_block(
+            "short.bin",
+            payload,
+            payload.len() as u64 + 1,
+            crc32fast::hash(payload),
+            false,
+            false,
+        ));
+        bytes.extend(rar5_end_block(false));
+        std::fs::write(&path, bytes).unwrap();
+        let err = crate::extract_archive(&path, &out, &ExtractOptions::default(), |_, _| true)
+            .unwrap_err();
+        assert!(err.to_string().contains("解压长度不符"), "{err:#}");
+        assert!(!out.exists());
+    }
+
+    #[test]
+    #[ignore = "run alone under /usr/bin/time -l to measure peak RSS"]
+    fn rar5_streaming_memory() {
+        let mib = std::env::var("RAR_TEST_MIB").map_or(1025, |s| s.parse().unwrap());
+        let (_tmp, path, out) = stored_rar(mib, false);
+        let plan =
+            crate::extract_archive(&path, &out, &ExtractOptions::default(), |_, _| true).unwrap();
+        let mut file = File::open(out.join("large.bin")).unwrap();
+        assert_eq!(plan.total_bytes, (mib as u64) << 20);
+        assert_eq!(file.metadata().unwrap().len(), plan.total_bytes);
+        let mut block = [0; CHUNK_BYTES];
+        for _ in 0..plan.total_bytes / CHUNK_BYTES as u64 {
+            file.read_exact(&mut block).unwrap();
+            assert_eq!(block, [0x5a; CHUNK_BYTES]);
+        }
     }
 
     #[test]
@@ -388,6 +590,15 @@ mod tests {
 
     #[test]
     fn multivolume_rar5_opens_from_part2_and_strips_part_suffix() {
+        check_split_rar(false);
+    }
+
+    #[test]
+    fn multivolume_rar5_previews_and_extracts_from_first_volume() {
+        check_split_rar(true);
+    }
+
+    fn check_split_rar(from_first: bool) {
         let target_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
         std::fs::create_dir_all(&target_dir).unwrap();
         let tmp = tempfile::tempdir_in(target_dir.canonicalize().unwrap()).unwrap();
@@ -435,8 +646,17 @@ mod tests {
         std::fs::write(&part2, p2).unwrap();
 
         let out = tmp.path().join("out");
+        let source = if from_first { &part1 } else { &part2 };
+        let preview = ExtractOptions {
+            dry_run: true,
+            ..Default::default()
+        };
+        let before = crate::extract_archive(source, &out, &preview, |_, _| true).unwrap();
+        assert!(!out.exists());
+        assert_eq!(before.volumes, 2);
         let plan =
-            crate::extract_archive(&part2, &out, &ExtractOptions::default(), |_, _| true).unwrap();
+            crate::extract_archive(source, &out, &ExtractOptions::default(), |_, _| true).unwrap();
+        assert_eq!(before.paths, plan.paths);
         assert_eq!(plan.volumes, 2);
         assert_eq!(
             plan.paths,

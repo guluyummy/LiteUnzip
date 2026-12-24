@@ -1,13 +1,29 @@
 //! Application state machine, actions, and pre-formatted display caches.
 
 use crate::job::{Job, Outcome, Request};
+use crate::{
+    preferences::{Preferences, PreferencesWindow},
+    queue::{Queue, Status},
+    tree::Tree,
+};
 use eframe::egui;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use zeroize::Zeroizing;
 use zip_names::{ArchiveFormat, ExtractionPlan};
 
+pub const ARCHIVE_EXTENSIONS: &[&str] = &[
+    "zip", "7z", "rar", "tar", "gz", "xz", "bz2", "tgz", "txz", "tbz2", "tbz", "gzip", "bzip2",
+];
+
 #[derive(Default)]
 pub struct Window {
+    pub prefs: Preferences,
+    pub editor: PreferencesWindow,
+    pub close_pending: bool,
+    pub custom_destination: bool,
+    // Keep retries tied to the preview even if preferences change mid-extraction.
+    pub preview_filter_metadata: bool,
+    pub preview_collapse_duplicate_dirs: bool,
     pub path: PathBuf,
     pub destination: PathBuf,
     pub encoding: Option<&'static str>,
@@ -27,7 +43,8 @@ pub struct Window {
     pub cached_name: String,
     pub cached_path: String,
     pub cached_dest: String,
-    pub cached_rows: Vec<(String, bool)>,
+    pub tree: Tree,
+    pub queue: Queue,
     pub cached_summary: String,
 }
 
@@ -66,6 +83,13 @@ impl Window {
     pub fn format_badge(&self) -> Option<String> {
         let fmt = self.format?;
         Some(match fmt {
+            ArchiveFormat::Tar => "TAR".into(),
+            ArchiveFormat::Gz => "GZ".into(),
+            ArchiveFormat::Xz => "XZ".into(),
+            ArchiveFormat::Bz2 => "BZ2".into(),
+            ArchiveFormat::TarGz => "TAR.GZ".into(),
+            ArchiveFormat::TarXz => "TAR.XZ".into(),
+            ArchiveFormat::TarBz2 => "TAR.BZ2".into(),
             ArchiveFormat::Zip => "ZIP".into(),
             ArchiveFormat::SevenZ => "7z".into(),
             ArchiveFormat::Rar => {
@@ -79,15 +103,40 @@ impl Window {
         })
     }
 
+    pub fn queuing(&self) -> bool {
+        self.job.is_some() || self.queue.active()
+    }
+
+    pub fn open_many(&mut self, ctx: &egui::Context, paths: impl IntoIterator<Item = PathBuf>) {
+        let mut paths = paths.into_iter().peekable();
+        if self.closing || paths.peek().is_none() {
+            return;
+        }
+        if self.queuing() {
+            self.queue.append(paths);
+            if !self.queue.pending.is_empty() {
+                self.queue.in_batch = true;
+                self.queue.running |= self.extracting;
+            }
+            return;
+        }
+        self.queue = Queue::default();
+        self.queue.append(paths);
+        if let Some(first) = self.queue.pending.pop_front() {
+            self.queue.in_batch = !self.queue.pending.is_empty();
+            self.open(ctx, first);
+        }
+    }
+
     pub fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         if self.extracting {
             return;
         }
-        let destination = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .to_owned();
+        let destination = self
+            .queue
+            .destination
+            .clone()
+            .unwrap_or_else(|| self.prefs.destination_for(&path));
         let cached_name = path
             .file_name()
             .unwrap_or_default()
@@ -98,31 +147,69 @@ impl Window {
         *self = Self {
             path,
             destination,
+            encoding: self.prefs.encoding,
+            custom_destination: self.queue.destination.is_some(),
+            prefs: std::mem::take(&mut self.prefs),
+            editor: std::mem::take(&mut self.editor),
             cached_name,
             cached_path,
             cached_dest,
+            queue: std::mem::take(&mut self.queue),
             ..Default::default()
         };
         self.start(ctx, true);
     }
 
     pub fn set_destination(&mut self, ctx: &egui::Context, dir: PathBuf) {
+        self.custom_destination = true;
         self.cached_dest = dir.display().to_string();
+        if self.queue.active() {
+            self.queue.destination = Some(dir.clone());
+        }
         self.destination = dir;
         self.start(ctx, true);
     }
 
-    pub fn start(&mut self, ctx: &egui::Context, preview: bool) {
-        if self.extracting || self.path.as_os_str().is_empty() {
+    pub fn preferences_changed(&mut self, ctx: &egui::Context, old: &Preferences) {
+        if !self.is_loaded() || self.finished || self.extracting || self.cancelling || self.closing
+        {
             return;
+        }
+        let mut refresh = old.filter_metadata != self.prefs.filter_metadata
+            || old.collapse_duplicate_dirs != self.prefs.collapse_duplicate_dirs;
+        if old.encoding != self.prefs.encoding {
+            self.encoding = self.prefs.encoding;
+            refresh |= self.format.is_none_or(|f| f == ArchiveFormat::Zip);
+        }
+        if !self.custom_destination && old.default_directory != self.prefs.default_directory {
+            self.destination = self.prefs.destination_for(&self.path);
+            self.cached_dest = self.destination.display().to_string();
+            refresh = true;
+        }
+        if refresh {
+            self.start(ctx, true);
+        }
+    }
+
+    pub fn start(&mut self, ctx: &egui::Context, preview: bool) {
+        if self.closing || self.cancelling || self.extracting || self.path.as_os_str().is_empty() {
+            return;
+        }
+        if !preview && !self.can_extract() {
+            return;
+        }
+        if !preview && !self.queue.pending.is_empty() {
+            self.queue.running = true;
         }
         self.notice.clear();
         self.finished = false;
         self.cancelling = false;
         self.extracting = !preview;
         if preview {
+            self.preview_filter_metadata = self.prefs.filter_metadata;
+            self.preview_collapse_duplicate_dirs = self.prefs.collapse_duplicate_dirs;
             self.plan = None;
-            self.cached_rows.clear();
+            self.tree = Tree::default();
             self.cached_summary.clear();
         }
         self.job = Some(Job::start(
@@ -130,7 +217,13 @@ impl Window {
                 path: self.path.clone(),
                 destination: self.destination.clone(),
                 encoding: self.encoding,
+                filter_metadata: self.preview_filter_metadata,
+                collapse_duplicate_dirs: self.preview_collapse_duplicate_dirs,
                 password: self.password.clone(),
+                selected_paths: self
+                    .plan
+                    .as_ref()
+                    .and_then(|plan| self.tree.selection(&plan.paths)),
                 preview,
             },
             ctx.clone(),
@@ -143,8 +236,13 @@ impl Window {
         };
         self.job = None;
         let extracting = std::mem::take(&mut self.extracting);
-        self.cancelling = false;
-        match result {
+        let cancelled = std::mem::take(&mut self.cancelling);
+        let result = if cancelled && !(extracting && matches!(result, Outcome::Done(..))) {
+            Outcome::Cancelled
+        } else {
+            result
+        };
+        let status = match result {
             Outcome::Done(format, plan) => {
                 self.format = Some(format);
                 if self.encoding.is_none() {
@@ -156,18 +254,94 @@ impl Window {
                     self.password = Zeroizing::default();
                 }
                 self.rebuild_plan_cache(&plan);
+                let empty = plan.paths.is_empty();
                 self.plan = Some(plan);
+                if extracting {
+                    let target = self
+                        .reveal_target()
+                        .unwrap_or_else(|| self.destination.clone());
+                    if self.prefs.open_on_finish {
+                        self.open_directory(
+                            if target.is_dir() {
+                                &target
+                            } else {
+                                &self.destination
+                            }
+                            .to_owned(),
+                        );
+                    }
+                    Some(Status::Done(target))
+                } else if empty {
+                    self.notice = "没有可解压的文件".into();
+                    Some(Status::Failed(self.notice.clone()))
+                } else {
+                    None
+                }
             }
             Outcome::PasswordRequired(format) => {
                 self.locked = true;
                 self.format = Some(format);
                 self.notice = "文件名已加密，请输入密码后预览。".into();
+                None
             }
-            Outcome::Cancelled => self.notice = "已取消解压".into(),
-            Outcome::Error(error) => self.notice = error,
-        }
+            Outcome::Cancelled => {
+                self.notice = if extracting {
+                    "已取消解压"
+                } else {
+                    "已取消预览"
+                }
+                .into();
+                Some(Status::Cancelled)
+            }
+            Outcome::Error(error) => {
+                self.notice = friendly_error(&error);
+                Some(Status::Failed(self.notice.clone()))
+            }
+        };
         if self.closing {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if let Some(status) = status {
+            let success = matches!(status, Status::Done(_)) && !cancelled && self.notice.is_empty();
+            self.advance(ctx, status);
+            self.close_pending = success
+                && self.prefs.close_on_finish
+                && !self.queue.active()
+                && self
+                    .queue
+                    .history
+                    .iter()
+                    .all(|(_, status)| matches!(status, Status::Done(_)));
+        } else if self.queue.running && self.can_extract() {
+            self.start(ctx, false);
+        }
+    }
+
+    fn advance(&mut self, ctx: &egui::Context, status: Status) {
+        if !self.queue.active() {
+            return;
+        }
+        self.queue.history.push((self.path.clone(), status));
+        if let Some(path) = self.queue.pending.pop_front() {
+            self.open(ctx, path);
+        } else {
+            self.queue.in_batch = false;
+            self.queue.running = false;
+            self.queue.destination = None;
+        }
+    }
+
+    pub fn cancel(&mut self, ctx: &egui::Context, all: bool) {
+        if all {
+            self.queue.cancel_pending();
+        }
+        if let Some(job) = &self.job {
+            job.cancel();
+            self.cancelling = true;
+        } else if self.queue.active() {
+            self.notice = "已取消解压".into();
+            self.advance(ctx, Status::Cancelled);
         }
     }
 
@@ -177,27 +351,16 @@ impl Window {
             plan.paths.len(),
             format_bytes(plan.total_bytes)
         );
-        self.cached_rows = plan
-            .paths
-            .iter()
-            .enumerate()
-            .map(|(idx, p)| {
-                let is_dir = plan
-                    .paths
-                    .get(idx + 1)
-                    .is_some_and(|next| next.starts_with(p));
-                (p.display().to_string(), is_dir)
-            })
-            .collect();
+        self.tree = Tree::new(&plan.paths);
     }
 
     pub fn pick(&mut self, ctx: &egui::Context) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("ZIP / 7z / RAR", &["zip", "7z", "rar"])
+            .add_filter("压缩包", ARCHIVE_EXTENSIONS)
             .add_filter("所有文件", &["*"])
-            .pick_file()
+            .pick_files()
         {
-            self.open(ctx, path);
+            self.open_many(ctx, path);
         }
     }
 
@@ -215,7 +378,11 @@ impl Window {
             && !self.extracting
             && self.job.is_none()
             && self.plan.as_ref().is_some_and(|pl| {
-                !pl.paths.is_empty() && (pl.encrypted == 0 || !self.password.is_empty())
+                self.tree.count > 0
+                    && !pl.paths.is_empty()
+                    && (pl.encrypted == 0
+                        || !self.password.is_empty()
+                        || self.tree.count < pl.paths.len())
             })
     }
 
@@ -226,10 +393,25 @@ impl Window {
         Some(self.destination.join(top))
     }
 
+    fn open_directory(&mut self, dir: PathBuf) {
+        let command = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        if let Err(err) = std::process::Command::new(command).arg(dir).spawn() {
+            self.notice = format!("无法打开目标位置：{err}");
+        }
+    }
+
     pub fn reveal_output(&mut self) {
         let target = self
             .reveal_target()
             .unwrap_or_else(|| self.destination.clone());
+        self.reveal(target);
+    }
+
+    pub fn reveal(&mut self, target: PathBuf) {
         #[cfg(target_os = "macos")]
         let spawn = std::process::Command::new("open")
             .arg("-R")
@@ -237,10 +419,34 @@ impl Window {
             .spawn();
         #[cfg(not(target_os = "macos"))]
         let spawn = std::process::Command::new("xdg-open")
-            .arg(&self.destination)
+            .arg(target.parent().unwrap_or(&self.destination))
             .spawn();
         if let Err(err) = spawn {
             self.notice = format!("无法打开目标位置：{err}");
         }
     }
+}
+
+fn friendly_error(error: &str) -> String {
+    if error.contains("加密条目需要密码") {
+        return "所选文件已加密，请输入密码再解压。".into();
+    }
+    let hint = if error.contains("分卷") {
+        "请把所有分卷放在同一文件夹，再打开首卷"
+    } else if error.contains("密码") || error.contains("password") {
+        "请检查密码和压缩包是否完整"
+    } else if error.contains("Permission denied") || error.contains("Operation not permitted") {
+        "请检查文件权限，或更换解压位置"
+    } else if error.contains("No space left") {
+        "请释放磁盘空间，或更换解压位置"
+    } else if error.contains("No such file") {
+        "找不到文件，请重新选择压缩包"
+    } else if error.contains("无法识别") {
+        "请检查文件格式，确认下载已完成"
+    } else if error.contains("损坏") || error.contains("invalid") {
+        "请重新下载压缩包后再试"
+    } else {
+        return error.to_owned();
+    };
+    format!("{hint}。{error}")
 }

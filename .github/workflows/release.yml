@@ -1,64 +1,144 @@
-# 通用云端打包工作流模板（由 JReleaser Studio 生成，未检测到 Tauri 项目）
-# 触发：推送 v* 标签（如 v0.1.0）自动运行；也可在 Actions 页面手动触发。
-# 这里只有占位步骤，不能直接完成构建或发布，请按项目实际打包方式补齐。
 name: Release
 run-name: ${{ inputs.request_id && format('JRS {0} {1}', inputs.target, inputs.request_id) || format('Release {0}', inputs.version || github.ref_name) }}
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       target:
         description: 构建平台
         type: choice
-        options: [all, windows, macos]
-        default: all
+        options: [macos]
+        default: macos
         required: true
+      signing:
+        description: 签名方式（Developer ID 和公证需配置 Secrets）
+        type: choice
+        options: [adhoc, developer-id, notarize]
+        default: adhoc
       version:
-        description: 发布标签（含 v 前缀，留空使用开发版本）
+        description: 目标版本（留空使用应用版本）
         type: string
-        required: false
       expected_sha:
-        description: 预期的完整提交 SHA（留空使用当前提交）
+        description: 预期的完整提交 SHA
         type: string
-        required: false
       request_id:
-        description: 用于关联本次构建的唯一请求 ID
+        description: JReleaser Studio 构建请求 ID
         type: string
-        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.version || (github.event_name == 'push' && github.ref_name) || format('v0.1.0-dev.{0}', github.sha) }}
+  group: release-macos-${{ inputs.version || github.ref }}
   cancel-in-progress: false
 
 jobs:
-  sha_mismatch:
-    if: inputs.expected_sha && inputs.expected_sha != github.sha
-    runs-on: ubuntu-latest
-    steps:
-      - run: |
-          echo '::error::The selected ref no longer matches expected_sha. Refresh and retry.'
-          exit 1
-
   macos:
-    if: (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos') && (!inputs.expected_sha || inputs.expected_sha == github.sha)
-    runs-on: macos-latest
-    timeout-minutes: 30
+    runs-on: macos-15
+    env:
+      BUILD_ARCH: arm64
+      RUST_TARGET: aarch64-apple-darwin
+    timeout-minutes: 60
     steps:
+      - name: 校验目标提交
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          if [[ -n "$EXPECTED_SHA" && "$EXPECTED_SHA" != "$GITHUB_SHA" ]]; then
+            echo '::error::提交已变化，请刷新后重试。'
+            exit 1
+          fi
       - uses: actions/checkout@v4
-      - name: Build (placeholder)
-        run: echo "::warning::TODO 替换为真实构建命令"
-
-  windows:
-    if: (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows') && (!inputs.expected_sha || inputs.expected_sha == github.sha)
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build (placeholder)
-        run: echo "::warning::TODO 替换为真实构建命令"
+        with:
+          persist-credentials: false
+      - name: 安装稳定版 Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+      - name: 检查原生架构、脚本和 RAR 本地补丁
+        shell: bash
+        run: |
+          test "$(uname -m)" = "$BUILD_ARCH"
+          rustc -vV | grep -Fx "host: $RUST_TARGET"
+          sh -n crates/gui/package-macos.sh
+          bash -n .github/scripts/sign-macos.sh
+          patch=vendor/unrar-ng-0.7.7
+          for file in Cargo.toml PATCH.md LICENSE-APACHE LICENSE-MIT src/{lib,archive,error,locale,pathed/{mod,all,linux}}.rs; do
+            test -s "$patch/$file"
+          done
+          echo "75a2055642e9e259ee0dc68f8784f7269c6ec482fa50ef38839fb058280072e2  $patch/src/open_archive.rs" | shasum -a 256 -c -
+          cargo metadata --locked --filter-platform "$RUST_TARGET" --format-version 1 | jq -e --arg path "$PWD/$patch/Cargo.toml" '
+            [.packages[] | select(.name == "unrar-ng") | .manifest_path] == [$path]'
+      - name: 工作区测试
+        run: cargo test --workspace --locked
+      - name: 单线程回归 RAR5 首卷与后续卷
+        shell: bash
+        run: |
+          cargo test --locked -p zip-names --lib multivolume_rar5 -- --test-threads=1 --format=pretty | tee "$RUNNER_TEMP/rar-tests.log"
+          for case_name in opens_from_part2_and_strips_part_suffix previews_and_extracts_from_first_volume; do
+            grep -F "::multivolume_rar5_${case_name} ... ok" "$RUNNER_TEMP/rar-tests.log"
+          done
+      - name: 构建轻解压和命令行助手
+        run: sh crates/gui/package-macos.sh
+      - name: 验证应用版本和架构
+        id: bundle
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          app='target/release/轻解压.app'
+          plist="$app/Contents/Info.plist"
+          plutil -lint "$plist"
+          for binary in MacOS/zip-gui Helpers/zip-list; do
+            test -x "$app/Contents/$binary"
+            test "$(lipo -archs "$app/Contents/$binary")" = "$BUILD_ARCH"
+          done
+          version=$(plutil -extract CFBundleShortVersionString raw "$plist")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo '::error::标签与应用版本不一致。'
+            exit 1
+          fi
+          if [[ -n "$REQUESTED_VERSION" && "${REQUESTED_VERSION#v}" != "$version" ]]; then
+            echo '::error::请求版本与应用版本不一致。'
+            exit 1
+          fi
+          echo "name=LiteUnzip-v${version}-macOS-${BUILD_ARCH}" >> "$GITHUB_OUTPUT"
+      - name: Developer ID 签名和可选公证
+        if: github.event_name == 'workflow_dispatch' && (inputs.signing == 'developer-id' || inputs.signing == 'notarize')
+        env:
+          SIGN_MODE: ${{ inputs.signing }}
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          ASC_KEY_BASE64: ${{ inputs.signing == 'notarize' && secrets.ASC_KEY_BASE64 || '' }}
+          ASC_KEY_ID: ${{ inputs.signing == 'notarize' && secrets.ASC_KEY_ID || '' }}
+          ASC_ISSUER_ID: ${{ inputs.signing == 'notarize' && secrets.ASC_ISSUER_ID || '' }}
+        run: bash .github/scripts/sign-macos.sh "$SIGN_MODE"
+      - name: 归档并验证包内助手
+        shell: bash
+        env:
+          NAME: ${{ steps.bundle.outputs.name }}
+          SIGN_MODE: ${{ inputs.signing }}
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent 'target/release/轻解压.app' "$NAME.zip"
+          verify_dir=$(mktemp -d)
+          trap 'rm -rf "$verify_dir"' EXIT
+          ditto -x -k "$NAME.zip" "$verify_dir"
+          app="$verify_dir/轻解压.app"
+          helper="$app/Contents/Helpers/zip-list"
+          test -x "$helper" && test ! -L "$helper" || exit 1
+          test "$(lipo -archs "$helper")" = "$BUILD_ARCH"
+          codesign --verify --strict "$helper"
+          codesign --verify --deep --strict "$app"
+          "$helper" list tests/corpus/ascii.zip | grep -Fx notes.txt
+          if [[ "$SIGN_MODE" == notarize ]]; then
+            xcrun stapler validate "$app"
+          fi
+      - name: 上传 macOS 应用压缩包
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: ${{ steps.bundle.outputs.name }}.zip
+          compression-level: 0
+          if-no-files-found: error

@@ -29,6 +29,7 @@ pub struct ExtractionPlan {
 
 mod rar;
 mod seven;
+pub(crate) mod streams;
 mod zip_backend;
 use rar::Rar;
 pub(crate) use rar::list_rar;
@@ -37,6 +38,7 @@ pub(crate) use seven::list_seven;
 use zip_backend::Zip;
 type Check<'a> = dyn FnMut(u64, u64) -> Result<()> + 'a;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Metadata {
     size: u64,
     encrypted: bool,
@@ -60,6 +62,14 @@ pub struct ExtractOptions<'a> {
     pub password: Option<&'a [u8]>,
     pub max_bytes: u64,
     pub max_entries: usize,
+    /// Exact paths from the full preview. None selects all, Some(vec![]) selects none.
+    pub selected_paths: Option<Vec<PathBuf>>,
+    /// Collapse repeated, single-child top-level directories before selection.
+    pub collapse_duplicate_dirs: bool,
+    /// Skip macOS metadata entries after checking paths and entry types.
+    pub filter_metadata: bool,
+    /// Publish under the archive stem, reusing matching leading directories.
+    pub named_folder: bool,
 }
 
 impl Default for ExtractOptions<'_> {
@@ -70,6 +80,10 @@ impl Default for ExtractOptions<'_> {
             password: None,
             max_bytes: MAX_BYTES,
             max_entries: MAX_ENTRIES,
+            selected_paths: None,
+            collapse_duplicate_dirs: false,
+            filter_metadata: true,
+            named_folder: false,
         }
     }
 }
@@ -106,7 +120,11 @@ pub fn extract_with_options(
     run(path, destination, options, progress, true)
 }
 
-/// Like extract_with_options, with format detection and support for 7z.
+/// Detect the archive format and preview or publish the selected entries.
+/// Preview with `selected_paths: None` first. Pass exact `ExtractionPlan::paths`
+/// back with the same destination, filtering and folder settings. Directories select only
+/// their own entry. Missing paths fail before publication. Limits still cover
+/// the full plan. TAR and standalone compression streams are scanned on preview.
 /// Encrypted 7z headers require a UTF-8 password even for preview.
 pub fn extract_archive(
     path: &Path,
@@ -121,6 +139,7 @@ enum Backend {
     Zip(Zip),
     Seven(Box<Seven>),
     Rar(Rar),
+    Streams(streams::Streams),
 }
 fn run(
     path: &Path,
@@ -142,7 +161,7 @@ fn run(
         let format = if zip_only {
             ArchiveFormat::Zip
         } else {
-            identify(&mut reader)?
+            identify(path, &mut reader)?
         };
         let (mut backend, listing, volumes) = match format {
             ArchiveFormat::Zip => {
@@ -157,6 +176,11 @@ fn run(
                 let (rar, listing) = Rar::open(path, options)?;
                 let volumes = rar.volumes();
                 (Backend::Rar(rar), listing, volumes)
+            }
+            format => {
+                let (streams, listing) =
+                    streams::Streams::open(path, &mut reader, format, options, &mut check)?;
+                (Backend::Streams(streams), listing, 1)
             }
         };
         let mut budget = options.max_bytes;
@@ -184,6 +208,7 @@ fn run(
                 Backend::Zip(z) => z.entry(i, &name),
                 Backend::Seven(z) => z.entry(i),
                 Backend::Rar(r) => r.entry(i),
+                Backend::Streams(s) => s.entry(i),
             };
             let kind = (attributes >> 16) & 0o170000;
             ensure!(
@@ -197,9 +222,10 @@ fn run(
                 encrypted,
                 directory,
             });
-            if name
-                .split('/')
-                .any(|s| matches!(s, "__MACOSX" | ".DS_Store") || s.starts_with("._"))
+            if options.filter_metadata
+                && name
+                    .split('/')
+                    .any(|s| matches!(s, "__MACOSX" | ".DS_Store") || s.starts_with("._"))
             {
                 plan.skipped += 1;
                 continue;
@@ -219,25 +245,21 @@ fn run(
             );
             plan.paths.push(relative);
         }
-        for path in &plan.paths {
-            check(0, 0)?;
-            for parent in path.ancestors().skip(1) {
-                ensure!(seen.get(parent) != Some(&false), "文件与目录冲突 {path:?}");
-            }
-        }
+        check_parents(&plan.paths, &seen, &mut check)?;
         let Some(first) = plan.paths.first() else {
+            ensure!(
+                options.selected_paths.as_ref().is_none_or(Vec::is_empty),
+                "选择的路径不在预览中"
+            );
             return Ok(plan);
         };
-        if let Backend::Seven(seven) = &mut backend {
-            seven.select_blocks(&items, budget)?;
-        }
         let first_root = first.iter().next().unwrap();
-        let wrap = plan.paths.iter().any(|p| !p.starts_with(first_root));
+        let wrap = options.named_folder || plan.paths.iter().any(|p| !p.starts_with(first_root));
         let root = if wrap {
             let stem = if format == ArchiveFormat::Rar {
                 rar::clean_volume_stem(path)
             } else {
-                path.file_stem().and_then(|s| s.to_str()).map(str::to_owned)
+                streams::stem(path, format)
             };
             checked_path(stem.as_deref().context("无效的压缩包文件名")?)?
         } else {
@@ -247,19 +269,75 @@ fn run(
             !wrap && plan.paths.len() == 1 && seen.get(first) == Some(&false) && first == &root;
         let dest = output::destination(destination, false)?;
         let target = output::available(dest.dir.as_ref(), &root, single_file)?;
-        for relative in &mut plan.paths {
-            check(0, 0)?;
-            let tail = if wrap {
-                relative.as_path()
-            } else {
-                relative.strip_prefix(&root)?
+        if options.named_folder {
+            seen.clear();
+        }
+        let full = std::mem::take(&mut plan.paths);
+        for item in &mut items {
+            let Some(i) = item.output.take() else {
+                continue;
             };
-            *relative = if tail.as_os_str().is_empty() {
+            check(0, 0)?;
+            let mut tail = full[i].as_path();
+            if options.named_folder {
+                // Strip matching directories only. A same-named file keeps its basename.
+                while let Ok(rest) = tail.strip_prefix(&root) {
+                    if rest.as_os_str().is_empty() && !item.directory {
+                        break;
+                    }
+                    tail = rest;
+                }
+                if tail.as_os_str().is_empty() && seen.contains_key(&target) {
+                    continue;
+                }
+            } else if !wrap {
+                tail = tail.strip_prefix(&root)?;
+            }
+            let relative = if tail.as_os_str().is_empty() {
                 target.clone()
             } else {
                 target.join(tail)
             };
             checked_path(relative.to_str().context("无效的输出路径")?)?;
+            if options.named_folder {
+                ensure!(
+                    seen.insert(relative.clone(), item.directory).is_none(),
+                    "重复输出路径 {relative:?}"
+                );
+            }
+            item.output = Some(plan.paths.len());
+            plan.paths.push(relative);
+        }
+        if options.named_folder {
+            check_parents(&plan.paths, &seen, &mut check)?;
+        }
+        if options.collapse_duplicate_dirs && !wrap && !single_file {
+            collapse(&mut plan.paths, &mut items, &target, &root);
+        }
+        if let Some(selected) = &options.selected_paths {
+            let mut wanted: std::collections::HashSet<_> =
+                selected.iter().map(|p| p.as_os_str()).collect();
+            let full = std::mem::take(&mut plan.paths);
+            plan.total_bytes = 0;
+            plan.encrypted = 0;
+            for item in &mut items {
+                check(0, 0)?;
+                if let Some(i) = item.output.take()
+                    && wanted.remove(full[i].as_os_str())
+                {
+                    item.output = Some(plan.paths.len());
+                    plan.paths.push(full[i].clone());
+                    plan.total_bytes += item.size;
+                    plan.encrypted += usize::from(item.encrypted);
+                }
+            }
+            ensure!(wanted.is_empty(), "选择的路径不在预览中，请重新预览");
+            if plan.paths.is_empty() {
+                return Ok(plan);
+            }
+        }
+        if let Backend::Seven(seven) = &mut backend {
+            seven.select_blocks(&items, options.max_bytes - plan.total_bytes)?;
         }
         check(0, plan.total_bytes)?;
         if !options.dry_run {
@@ -313,6 +391,7 @@ fn run(
                 Backend::Zip(z) => z.stream(&mut reader, options, &items, &mut consume)?,
                 Backend::Seven(z) => z.stream(&mut reader, &mut consume)?,
                 Backend::Rar(r) => r.stream(&items, &mut consume)?,
+                Backend::Streams(s) => s.stream(&mut reader, options, &mut consume)?,
             };
             ensure!(done == plan.total_bytes, "解压总量不符");
             check(done, plan.total_bytes)?;
@@ -320,6 +399,70 @@ fn run(
         }
         Ok(plan)
     }
+}
+
+fn collapse(paths: &mut Vec<PathBuf>, items: &mut [Item], target: &Path, root: &Path) {
+    // Explicit directory entries on the common chain don't limit its depth.
+    // A file named like its parent must always retain its own component.
+    let mut deepest = 0;
+    let mut limit = usize::MAX;
+    for item in items.iter() {
+        let Some(i) = item.output else {
+            continue;
+        };
+        let mut parts = paths[i].iter().skip(1).peekable();
+        let mut depth = 0;
+        while parts.next_if_eq(&root.as_os_str()).is_some() {
+            depth += 1;
+        }
+        deepest = deepest.max(depth);
+        if parts.peek().is_some() {
+            limit = limit.min(depth);
+        } else if !item.directory {
+            limit = limit.min(depth.saturating_sub(1));
+        }
+    }
+    let depth = deepest.min(limit);
+    if depth == 0 {
+        return;
+    }
+    let mut prefix = target.to_owned();
+    for _ in 0..depth {
+        prefix.push(root);
+    }
+    let full = std::mem::take(paths);
+    let mut root_seen = false;
+    for item in items {
+        let Some(i) = item.output.take() else {
+            continue;
+        };
+        let path = &full[i];
+        let mapped = if prefix.starts_with(path) {
+            if root_seen {
+                continue;
+            }
+            root_seen = true;
+            target.to_owned()
+        } else {
+            target.join(path.strip_prefix(&prefix).unwrap())
+        };
+        item.output = Some(paths.len());
+        paths.push(mapped);
+    }
+}
+
+fn check_parents(
+    paths: &[PathBuf],
+    seen: &HashMap<PathBuf, bool>,
+    check: &mut Check<'_>,
+) -> Result<()> {
+    for path in paths {
+        check(0, 0)?;
+        for parent in path.ancestors().skip(1) {
+            ensure!(seen.get(parent) != Some(&false), "文件与目录冲突 {path:?}");
+        }
+    }
+    Ok(())
 }
 
 fn checked_path(name: &str) -> Result<PathBuf> {

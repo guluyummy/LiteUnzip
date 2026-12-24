@@ -7,6 +7,10 @@ edition = "2024"
 anyhow = "1"
 chardetng = "1"
 crc32fast = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+bzip2 = "0.6"
+xz2 = "0.1"
+tar = { version = "0.4.46", default-features = false }
 encoding_rs = "0.8"
 # zip::unstable::read::ZipIterable requires an exact version.
 zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs", "aes-crypto"] }

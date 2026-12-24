@@ -10,7 +10,7 @@
 
 ## Project Overview (`轻解压`)
 
-Rust 2024 Cargo Workspace for safe, encoding-aware archive preview and extraction (**ZIP**, **7z**, and **RAR / multi-volume RAR**). Source archives are never modified; existing files/directories are never overwritten or merged.
+macOS-only Rust 2024 Cargo workspace for safe, encoding-aware archive preview and extraction (**ZIP**, **7z**, and **RAR / multi-volume RAR**). Source archives are never modified; existing files/directories are never overwritten or merged.
 
 ### Workspace Map
 

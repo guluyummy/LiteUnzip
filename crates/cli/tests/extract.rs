@@ -35,6 +35,100 @@ fn make(dir: &Path, names: &[&str]) {
 }
 
 #[test]
+fn named_folder_wraps_single_entries_and_keeps_metadata_on_request() {
+    for name in ["one", "other/sub", "示例", ".DS_Store"] {
+        let tmp = sandbox();
+        let dir = tmp.path();
+        make(dir, &[name]);
+        let args = ["extract", "示例.zip", "--named-folder", "--keep-metadata"];
+        let preview = cli(dir, &[&args[..], &["--dry-run"]].concat());
+        assert!(preview.status.success());
+        let expected = format!("示例/{name}");
+        assert!(
+            String::from_utf8(preview.stdout)
+                .unwrap()
+                .contains(&expected)
+        );
+        assert!(!dir.join("示例").exists());
+        assert!(cli(dir, &args).status.success());
+        assert_eq!(fs::read(dir.join(expected)).unwrap(), b"payload-0");
+    }
+}
+
+#[test]
+fn named_folder_reuses_matching_roots_before_selection_and_numbering() {
+    let tmp = sandbox();
+    let dir = tmp.path();
+    make(dir, &["示例/", "示例/示例/", "示例/示例/file", "other"]);
+    fs::create_dir(dir.join("示例")).unwrap();
+    fs::write(dir.join("示例 (1)"), b"original").unwrap();
+    let args = ["extract", "示例.zip", "--named-folder"];
+    let preview = cli(dir, &[&args[..], &["--dry-run"]].concat());
+    assert!(preview.status.success());
+    let output = String::from_utf8(preview.stdout).unwrap();
+    assert!(output.contains("示例 (2)/file"));
+    assert!(output.contains("示例 (2)/other"));
+    assert!(!output.contains("示例 (2)/示例"));
+    let selected = [&args[..], &["--select", "示例 (2)/file"]].concat();
+    assert!(cli(dir, &selected).status.success());
+    assert_eq!(fs::read(dir.join("示例 (2)/file")).unwrap(), b"payload-2");
+    assert!(!dir.join("示例 (2)/other").exists());
+    assert_eq!(fs::read_dir(dir.join("示例")).unwrap().count(), 0);
+    assert_eq!(fs::read(dir.join("示例 (1)")).unwrap(), b"original");
+}
+
+#[test]
+fn named_folder_rejects_collisions_before_selection() {
+    for nested in ["示例/file", "示例/file/child"] {
+        let tmp = sandbox();
+        let dir = tmp.path();
+        make(dir, &["file", nested]);
+        let args = [
+            "extract",
+            "示例.zip",
+            "--named-folder",
+            "--select",
+            "示例/file",
+        ];
+        assert!(
+            !cli(dir, &[&args[..], &["--dry-run"]].concat())
+                .status
+                .success()
+        );
+        assert!(!cli(dir, &args).status.success());
+        assert!(!dir.join("示例").exists());
+    }
+}
+
+#[test]
+fn select_uses_collapsed_preview_even_when_destination_exists() {
+    let tmp = sandbox();
+    let dir = tmp.path();
+    make(
+        dir,
+        &["a/", "a/a/", "a/a/a/one", "a/a/a/two", "a/a/a/three"],
+    );
+    fs::create_dir(dir.join("a")).unwrap();
+    let args = ["extract", "示例.zip", "--collapse-duplicate-dirs"];
+    let result = cli(dir, &[&args[..], &["--dry-run"]].concat());
+    assert!(result.status.success());
+    let output = String::from_utf8(result.stdout).unwrap();
+    assert!(output.contains("a (1)/one"));
+    assert!(!output.contains("a (1)/a/"));
+    let selected = [
+        &args[..],
+        &["--select", "a (1)/two", "--select", "a (1)/three"],
+    ]
+    .concat();
+    assert!(cli(dir, &selected).status.success());
+    assert_eq!(fs::read(dir.join("a (1)/two")).unwrap(), b"payload-3");
+    assert!(dir.join("a (1)/three").is_file());
+    assert!(!dir.join("a (1)/one").exists());
+    assert!(!cli(dir, &selected).status.success());
+    assert!(!dir.join("a (2)").exists());
+}
+
+#[test]
 fn limits_and_progress_are_independent_of_stdout() {
     let tmp = sandbox();
     let dir = tmp.path();
