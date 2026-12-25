@@ -1,0 +1,829 @@
+[INFO]  JReleaser 1.27.0
+------------------------------------------------------------
+jreleaser 1.27.0
+------------------------------------------------------------
+Build time:   2026-10-31 08:37:24Z
+Revision:     5c0aa952d47977a2ace7fae9399e44909d8131a4
+JVM:          25.0.1 (Azul Systems, Inc. 25.0.1+8-LTS)
+------------------------------------------------------------
+[INFO]  Configuring with jreleaser.yml
+[INFO]    - basedir set to /Volumes/external/workplace 2
+[INFO]    - outputdir set to /Volumes/external/workplace 2/out/jreleaser
+[INFO]  Reading configuration
+[DEBUG]   - basedir set to /Volumes/external/workplace 2
+[DEBUG]   - baseOutputDirectory set to /Volumes/external/workplace 2/out
+[DEBUG]   - outputDirectory set to /Volumes/external/workplace 2/out/jreleaser
+[DEBUG]   - checksumDirectory set to /Volumes/external/workplace 2/out/jreleaser/checksums
+[DEBUG]   - catalogsDirectory set to /Volumes/external/workplace 2/out/jreleaser/catalogs
+[DEBUG]   - signaturesDirectory set to /Volumes/external/workplace 2/out/jreleaser/signatures
+[DEBUG]   - prepareDirectory set to /Volumes/external/workplace 2/out/jreleaser/prepare
+[DEBUG]   - packageDirectory set to /Volumes/external/workplace 2/out/jreleaser/package
+[DEBUG]   - publishDirectory set to /Volumes/external/workplace 2/out/jreleaser/publish
+[DEBUG]   - downloadDirectory set to /Volumes/external/workplace 2/out/jreleaser/download
+[DEBUG]   - assembleDirectory set to /Volumes/external/workplace 2/out/jreleaser/assemble
+[DEBUG]   - artifactsDirectory set to /Volumes/external/workplace 2/out/jreleaser/artifacts
+[DEBUG]   - deployDirectory set to /Volumes/external/workplace 2/out/jreleaser/deploy
+[INFO]  git-root-search set to false
+[INFO]  Loading variables from /Users/qianyian/.jreleaser/config.properties
+[WARN]  Variables source /Users/qianyian/.jreleaser/config.properties does not exist
+[DEBUG] The following variables are defined in the current environment:
+[DEBUG]   JRELEASER_GITHUB_TOKEN
+[INFO]  Validating configuration
+[INFO]  Strict mode set to false
+[INFO]  Reproducible set to false
+[DEBUG] adjusting distributions with assemblies
+[DEBUG]   [validation] --== ASSEMBLE ==--
+[DEBUG]   [validation] hooks
+[DEBUG]   [validation] hooks.command
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] hooks.script
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] hooks.jbang
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] project
+[DEBUG]   [validation] download
+[DEBUG]   [validation] catalog.swid
+[DEBUG]   [validation] catalog.swid.swid-tag
+[DEBUG]   [validation] assemble
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] signing
+[DEBUG]   [validation] signing.pgp
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] signing.cosign
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] signing.minisign
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] release
+[DEBUG]   [validation] release.github
+[DEBUG]   [validation] checksum
+[DEBUG]   [validation] deploy
+[DEBUG]   [validation] deploy.maven
+[DEBUG]   [validation] upload
+[DEBUG]   [validation] catalog
+[DEBUG]   [validation] catalog.sbom
+[DEBUG]   [validation] catalog.sbom.cyclonedx
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] catalog.sbom.syft
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] catalog.github
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] catalog.slsa
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce
+[DEBUG]   [validation] - disabled
+[DEBUG]   [postvalidation] project
+[DEBUG]   [postvalidation] assemble
+[DEBUG]   [postvalidation] assemble.deb
+[DEBUG]   [postvalidation] assemble.jpackage
+[DEBUG]   [resolution] assemble
+[DEBUG]   [validation] --== FULL ==--
+[DEBUG]   [validation] hooks
+[DEBUG]   [validation] hooks.command
+[DEBUG]   [validation] hooks.script
+[DEBUG]   [validation] hooks.jbang
+[DEBUG]   [validation] project
+[DEBUG]   [validation] download
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] catalog.swid
+[DEBUG]   [validation] catalog.swid.swid-tag
+[DEBUG]   [validation] assemble
+[DEBUG]   [validation] signing
+[DEBUG]   [validation] signing.pgp
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] signing.cosign
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] signing.minisign
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] release
+[DEBUG]   [validation] release.github
+[DEBUG]   [validation] checksum
+[DEBUG]   [validation] deploy
+[DEBUG]   [validation] deploy.maven
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] upload
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] packagers
+[DEBUG]   [validation] files
+[DEBUG]   [validation] catalog
+[DEBUG]   [validation] catalog.sbom
+[DEBUG]   [validation] catalog.sbom.cyclonedx
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] catalog.sbom.syft
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] catalog.github
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] catalog.slsa
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce
+[DEBUG]   [validation] announce.article
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.bluesky
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.discussions
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.discord
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.discourse
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.gitter
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.googleChat
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.linkedin
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.http
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.smtp
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.mastodon
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.mattermost
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.reddit
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.openCollective
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.sdkman
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.slack
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.teams
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.telegram
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.twitter
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.webhooks
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.zernio
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] announce.zulip
+[DEBUG]   [validation] - disabled
+[DEBUG]   [validation] - disabled
+[DEBUG]   [postvalidation] project
+[DEBUG]   [postvalidation] assemble
+[DEBUG]   [postvalidation] assemble.deb
+[DEBUG]   [postvalidation] assemble.jpackage
+[DEBUG]   [postvalidation] distributions
+environment:
+ 
+hooks:
+    enabled: false
+    active: NEVER
+    command:
+        enabled: false
+        active: NEVER
+    jbang:
+        enabled: false
+        active: NEVER
+    script:
+        enabled: false
+        active: NEVER
+ 
+project:
+    name: LiteUnzip
+    version: 0.9.1
+    versionPattern: SEMVER
+    snapshot:
+        enabled: false
+        pattern: .*-SNAPSHOT
+        label: early-access
+        fullChangelog: false
+    description: macOS 上预览并修复 ZIP 中文文件名乱码的安全解压工具，支持 ZIP、7z、RAR。
+    stereotype: NONE
+    links:
+        license: https://github.com/guluyummy/LiteUnzip/blob/main/LICENSE
+        bugTracker: https://{{repoHost}}/{{repoOwner}}/{{repoName}}/issues
+        vcsBrowser: https://{{repoHost}}/{{repoOwner}}/{{repoName}}
+    extraProperties:
+        versionMajor: 0
+        versionMinor: 9
+        versionPatch: 1
+        versionNumber: 0.9.1
+        versionWithUnderscores: 0_9_1
+        versionWithDashes: 0-9-1
+        versionNumberWithUnderscores: 0_9_1
+        versionNumberWithDashes: 0-9-1
+        effectiveVersionWithUnderscores: 0_9_1
+        effectiveVersionWithDashes: 0-9-1
+    languages:
+        java:
+            enabled: false
+            jvmOptions:
+            environmentVariables:
+            multiProject: false
+ 
+platform:
+ 
+release:
+    github:
+        enabled: true
+        host: github.com
+        owner: guluyummy
+        name: LiteUnzip
+        username: guluyummy
+        token: ************
+        artifacts: true
+        files: true
+        checksums: true
+        catalogs: true
+        signatures: true
+        repoUrl: https://{{repoHost}}/{{repoOwner}}/{{repoName}}
+        repoCloneUrl: https://{{repoHost}}/{{repoOwner}}/{{repoName}}.git
+        commitUrl: https://{{repoHost}}/{{repoOwner}}/{{repoName}}/commits
+        srcUrl: https://{{repoHost}}/{{repoOwner}}/{{repoName}}/blob/{{repoBranch}}
+        downloadUrl: https://{{repoHost}}/{{repoOwner}}/{{repoName}}/releases/download/{{tagName}}/{{artifactFile}}
+        releaseNotesUrl: https://{{repoHost}}/{{repoOwner}}/{{repoName}}/releases/tag/{{tagName}}
+        latestReleaseUrl: https://{{repoHost}}/{{repoOwner}}/{{repoName}}/releases/latest
+        issueTrackerUrl: https://{{repoHost}}/{{repoOwner}}/{{repoName}}/issues
+        tagName: v{{projectVersion}}
+        releaseName: Release {{tagName}}
+        branch: main
+        branchPush: main
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        sign: false
+        skipTag: false
+        skipRelease: false
+        overwrite: true
+        update:
+            enabled: false
+        apiEndpoint: https://api.github.com
+        connectTimeout: 60
+        readTimeout: 300
+        changelog:
+            enabled: true
+            append:
+                enabled: false
+            links: false
+            skipMergeCommits: false
+            formatted: NEVER
+            hide:
+            contributors:
+        milestone:
+            name: {{tagName}}
+            close: true
+        issues:
+            enabled: false
+            comment: 🎉 This issue has been resolved in `{{tagName}}` ([Release Notes]({{releaseNotesUrl}}))
+            label:
+                name: released
+                color: #FF0000
+                description: Issue has been released
+        prerelease:
+            enabled: false
+        draft: false
+        immutableRelease: false
+        releaseNotes:
+            enabled: false
+        makeLatest: true
+ 
+checksum:
+    name: checksums.txt
+    individual: false
+    algorithms:
+        SHA_256
+    artifacts: true
+    files: true
+ 
+signing:
+    enabled: false
+    active: NEVER
+    pgp:
+        enabled: false
+        active: NEVER
+        verify: true
+        artifacts: true
+        files: true
+        checksums: true
+        catalogs: true
+        armored: false
+        publicKey: **unset**
+        secretKey: **unset**
+    cosign:
+        enabled: false
+        active: NEVER
+        verify: true
+        artifacts: true
+        files: true
+        checksums: true
+        catalogs: true
+        secretKeyFile: **unset**
+        passphrase: **unset**
+    minisign:
+        enabled: false
+        active: NEVER
+        verify: true
+        artifacts: true
+        files: true
+        checksums: true
+        catalogs: true
+        secretKeyFile: **unset**
+        passphrase: **unset**
+ 
+announce:
+    enabled: false
+    active: NEVER
+    article:
+        enabled: false
+        active: NEVER
+        commitAuthor:
+        repository:
+            enabled: false
+            name: article
+            tagRepository: false
+            token: **unset**
+    bluesky:
+        enabled: false
+        active: NEVER
+        handle: **unset**
+        password: **unset**
+    discord:
+        enabled: false
+        active: NEVER
+        webhook: **unset**
+    discourse:
+        enabled: false
+        active: NEVER
+        apiKey: **unset**
+        username: **unset**
+    discussions:
+        enabled: false
+        active: NEVER
+    gitter:
+        enabled: false
+        active: NEVER
+        webhook: **unset**
+    googlechat:
+        enabled: false
+        active: NEVER
+        webhook: **unset**
+    linkedin:
+        enabled: false
+        active: NEVER
+        owner: **unset**
+        accessToken: **unset**
+    smtp:
+        enabled: false
+        active: NEVER
+        auth: false
+        password: **unset**
+    mastodon:
+        enabled: false
+        active: NEVER
+        accessToken: **unset**
+    mattermost:
+        enabled: false
+        active: NEVER
+        webhook: **unset**
+        structuredMessage: true
+    reddit:
+        enabled: false
+        active: NEVER
+        clientId: **unset**
+        clientSecret: **unset**
+        username: **unset**
+        password: **unset**
+        submissionType: SELF
+    opencollective:
+        enabled: false
+        active: NEVER
+        token: **unset**
+    sdkman:
+        enabled: false
+        consumerKey: **unset**
+        consumerToken: **unset**
+    slack:
+        enabled: false
+        active: NEVER
+        webhook: **unset**
+        token: **unset**
+    teams:
+        enabled: false
+        active: NEVER
+        webhook: **unset**
+    telegram:
+        enabled: false
+        active: NEVER
+        token: **unset**
+        chatId: **unset**
+    twitter:
+        enabled: false
+        active: NEVER
+        consumerKey: **unset**
+        consumerSecret: **unset**
+        accessToken: **unset**
+        accessTokenSecret: **unset**
+    zernio:
+        enabled: false
+        active: NEVER
+        token: **unset**
+    zulip:
+        enabled: false
+        active: NEVER
+        apiKey: **unset**
+ 
+packagers:
+    appimage:
+        enabled: false
+        active: NEVER
+        continueOnError: false
+        skipPublishing: false
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        developerId: guluyummy
+        requiresTerminal: false
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: appimage
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+    asdf:
+        enabled: false
+        active: NEVER
+        continueOnError: false
+        skipPublishing: false
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: asdf
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+    brew:
+        enabled: false
+        active: NEVER
+        continueOnError: false
+        skipPublishing: false
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        multiPlatform: false
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: homebrew-tap
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+        cask:
+            enabled: false
+    chocolatey:
+        enabled: false
+        active: NEVER
+        continueOnError: false
+        skipPublishing: false
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        apiKey: **unset**
+        remoteBuild: false
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: chocolatey-bucket
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+    docker:
+        enabled: false
+        active: NEVER
+        useLocalArtifact: true
+        buildx:
+            enabled: false
+            createBuilder: true
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: docker
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+            versionedSubfolders: false
+        continueOnError: false
+        skipPublishing: false
+    flatpak:
+        enabled: false
+        active: NEVER
+        continueOnError: false
+        skipPublishing: false
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: flatpak
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+    gofish:
+        enabled: false
+        active: NEVER
+        continueOnError: false
+        skipPublishing: false
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: guluyummy-fish-food
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+    jbang:
+        enabled: false
+        active: NEVER
+        continueOnError: false
+        skipPublishing: false
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: jbang-catalog
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+    jib:
+        enabled: false
+        active: NEVER
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: jib
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+            versionedSubfolders: false
+        continueOnError: false
+        skipPublishing: false
+    macports:
+        enabled: false
+        active: NEVER
+        continueOnError: false
+        skipPublishing: false
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: macports
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+    scoop:
+        enabled: false
+        active: NEVER
+        continueOnError: false
+        skipPublishing: false
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: scoop-guluyummy
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+    sdkman:
+        enabled: false
+        continueOnError: false
+        skipPublishing: false
+        connectTimeout: 20
+        readTimeout: 60
+        consumerKey: **unset**
+        consumerToken: **unset**
+    snap:
+        enabled: false
+        active: NEVER
+        continueOnError: false
+        skipPublishing: false
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        remoteBuild: false
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: snap
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+    spec:
+        enabled: false
+        active: NEVER
+        continueOnError: false
+        skipPublishing: false
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: guluyummy-spec
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+    winget:
+        enabled: false
+        active: NEVER
+        continueOnError: false
+        skipPublishing: false
+        commitAuthor:
+            name: jreleaserbot
+            email: jreleaser@kordamp.org
+        package:
+        publisher:
+        installer:
+            type: WIX
+            scope: MACHINE
+            upgradeBehavior: INSTALL
+            dependencies:
+        repository:
+            enabled: false
+            owner: guluyummy
+            name: winget
+            tagName: v{{projectVersion}}
+            tagRepository: false
+            branch: HEAD
+            branchPush: HEAD
+            username: guluyummy
+            token: ************
+ 
+download:
+    enabled: false
+    active: NEVER
+ 
+assemble:
+    enabled: false
+    active: NEVER
+ 
+deploy:
+    enabled: false
+    active: NEVER
+    maven:
+        enabled: false
+        active: NEVER
+        pomchecker:
+            version: 1.15.0
+            failOnWarning: true
+            failOnError: true
+            strict: true
+ 
+upload:
+    enabled: false
+    active: NEVER
+ 
+catalog:
+    enabled: false
+    active: NEVER
+    github:
+        enabled: false
+        active: NEVER
+        artifacts: true
+        files: true
+        deployables: true
+    sbom:
+        enabled: false
+        active: NEVER
+        cyclonedx:
+            enabled: false
+            active: NEVER
+            distributions: false
+            files: false
+            pack:
+                enabled: false
+        syft:
+            enabled: false
+            active: NEVER
+            distributions: false
+            files: false
+            pack:
+                enabled: false
+    slsa:
+        enabled: false
+        active: NEVER
+        artifacts: true
+        files: true
+        deployables: true
+    swid:
+        enabled: false
+        active: NEVER
+        name: swid-tag
+        path: SWIDTAG
+        tagId: 435c8961-d4ab-36b6-98ef-2ef5cbb8d12f
+        tagVersion: 1
+        lang: en-US
+        corpus: false
+        patch: false
+        entities:
+            entity 0:
+                name: LiteUnzip
+                regid: http://invalid.unavailable
+                roles:
+                    softwareCreator
+                    tagCreator
+ 
+[INFO]  Project version set to 0.9.1
+[INFO]  Release is not snapshot
+[INFO]  Timestamp is 2026-12-25T22:54:58.599076+08:00
+[INFO]  HEAD is at 5cdb881
+[INFO]  Platform is osx-aarch_64
+[DEBUG] loading extension default-jreleaser-mustache:org.jreleaser.extensions.internal.mustache.DefaultMustacheExtension
+[DEBUG] adding org.jreleaser.extensions.internal.mustache.DefaultMustacheExtensionPoint from default-jreleaser-mustache extension
+[INFO]  yolo set to false
+[INFO]  dry-run set to true
+[INFO]  Generating changelog
+[DEBUG] resolving commits
+[DEBUG] looking for tag that matches 'v0.9.1'
+[DEBUG] looking for tags that match 'v.*', excluding 'v0.9.1'
+[DEBUG] found tag v0.7.1
+[DEBUG] sorting commits null
+[INFO]  Storing changelog: out/jreleaser/release/CHANGELOG.md
+[DEBUG] ## Changelog
+
+5cdb881 v0.9.1: 将偏好设置改为原生独立 macOS 窗口
+5c6d71b v0.9.1: 性能优化、macOS Bundle/权限/安全符号链接、双语与新版偏好设置布局
+1ba45b7 v0.8.0：支持批量与选择性解压，扩展格式并优化 RAR 大文件处理
+[INFO]  Calculating checksums for distributions and files
+[INFO]    [checksum] No files configured for checksum. Skipping
+[INFO]  Cataloging artifacts
+[INFO]    Cataloging is not enabled. Skipping
+[INFO]  Signing distributions and files
+[INFO]    [sign] Signing is not enabled. Skipping
+[INFO]  Deploying Maven artifacts
+[INFO]    [maven] Deploying is not enabled. Skipping
+[INFO]  Uploading distributions and files
+[INFO]    [upload] Uploading is not enabled. Skipping
+[INFO]  Releasing to https://github.com/guluyummy/LiteUnzip@main
+[DEBUG] looking up release with tag v0.9.1 at repository guluyummy/LiteUnzip
+[DEBUG] release v0.9.1 does not exist
+[DEBUG] creating release v0.9.1
+[DEBUG] No active distributions for preparing. Skipping
+[DEBUG] No active distributions for packaging. Skipping
+[DEBUG] No active distributions for publishing. Skipping
+[INFO]  Announcing release
+[INFO]    [announce] Announcing is not enabled. Skipping
+[INFO]  Writing output properties to out/jreleaser/output.properties
+[INFO]  JReleaser succeeded after 0.279 s
