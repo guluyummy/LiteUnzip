@@ -1,7 +1,8 @@
-use crate::{ArchiveFormat, Listing, identify, list_names_with_encoding};
+use crate::{ArchiveFormat, ArchiveReader, Listing, identify, list_names_with_encoding};
 use anyhow::{Context, Result, ensure};
 use sevenz_rust2::{Archive, BlockDecoder, Password};
 use std::collections::HashMap;
+#[cfg(test)]
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -163,20 +164,21 @@ fn run(
             Ok(())
         };
         check(0, 0)?;
-        let mut reader = BufReader::with_capacity(256 * 1024, File::open(path)?);
+        let (source, logical_path, split_volumes) = ArchiveReader::open(path)?;
+        let mut reader = BufReader::with_capacity(256 * 1024, source);
         let format = if zip_only {
             ArchiveFormat::Zip
         } else {
-            identify(path, &mut reader)?
+            identify(&logical_path, &mut reader)?
         };
         let (mut backend, listing, volumes) = match format {
             ArchiveFormat::Zip => {
                 let (zip, listing) = Zip::open(&mut reader, options, &mut check)?;
-                (Backend::Zip(zip), listing, 1)
+                (Backend::Zip(zip), listing, split_volumes)
             }
             ArchiveFormat::SevenZ => {
                 let (seven, listing) = Seven::open(&mut reader, options)?;
-                (Backend::Seven(Box::new(seven)), listing, 1)
+                (Backend::Seven(Box::new(seven)), listing, split_volumes)
             }
             ArchiveFormat::Rar => {
                 let (rar, listing) = Rar::open(path, options)?;
@@ -184,9 +186,14 @@ fn run(
                 (Backend::Rar(rar), listing, volumes)
             }
             format => {
-                let (streams, listing) =
-                    streams::Streams::open(path, &mut reader, format, options, &mut check)?;
-                (Backend::Streams(streams), listing, 1)
+                let (streams, listing) = streams::Streams::open(
+                    &logical_path,
+                    &mut reader,
+                    format,
+                    options,
+                    &mut check,
+                )?;
+                (Backend::Streams(streams), listing, split_volumes)
             }
         };
         let mut budget = options.max_bytes;
@@ -285,7 +292,7 @@ fn run(
         let archive_stem = if format == ArchiveFormat::Rar {
             rar::clean_volume_stem(path)
         } else {
-            streams::stem(path, format)
+            streams::stem(&logical_path, format)
         };
         // A `Foo.app.zip` packed from inside `Foo.app` has only `Contents/` at top level;
         // wrap it back into `Foo.app/Contents/...` instead of spilling a bare `Contents/` folder.

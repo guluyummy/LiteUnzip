@@ -3,7 +3,10 @@ use ArchiveFormat::*;
 use std::io::BufRead;
 use xz2::stream::{CONCATENATED, Stream};
 
-fn decoder(format: ArchiveFormat, input: &mut BufReader<File>) -> Result<Box<dyn Read + '_>> {
+fn decoder(
+    format: ArchiveFormat,
+    input: &mut BufReader<ArchiveReader>,
+) -> Result<Box<dyn Read + '_>> {
     Ok(match format {
         Tar => Box::new(input),
         Gz | TarGz => Box::new(flate2::bufread::MultiGzDecoder::new(input)),
@@ -31,7 +34,10 @@ fn valid_header(block: &[u8]) -> bool {
     tar::Header::from_byte_slice(block).cksum().ok() == Some(sum)
 }
 
-pub(crate) fn detect(path: &Path, reader: &mut BufReader<File>) -> Result<Option<ArchiveFormat>> {
+pub(crate) fn detect(
+    path: &Path,
+    reader: &mut BufReader<ArchiveReader>,
+) -> Result<Option<ArchiveFormat>> {
     let prefix = reader.fill_buf()?;
     let (plain, packed, extensions): (_, _, &[&str]) = if prefix.starts_with(b"\x1f\x8b") {
         (Gz, TarGz, &[".tgz", ".tar.gz", ".tar.gzip"])
@@ -77,7 +83,7 @@ pub(super) fn stem(path: &Path, format: ArchiveFormat) -> Option<String> {
 
 pub(crate) fn list(
     path: &Path,
-    reader: &mut BufReader<File>,
+    reader: &mut BufReader<ArchiveReader>,
     format: ArchiveFormat,
     encoding: Option<&str>,
 ) -> Result<Listing> {
@@ -96,7 +102,7 @@ pub(super) struct Streams {
 impl Streams {
     pub(super) fn open(
         path: &Path,
-        reader: &mut BufReader<File>,
+        reader: &mut BufReader<ArchiveReader>,
         format: ArchiveFormat,
         options: &ExtractOptions<'_>,
         check: &mut Check<'_>,
@@ -112,7 +118,7 @@ impl Streams {
             entries.push((name, metadata(size, false, false, None)));
         } else if format == Tar {
             drop(input);
-            let file_len = reader.get_ref().metadata()?.len();
+            let file_len = reader.get_ref().len()?;
             walk_tar_seek(reader, file_len, options, check, |name, meta| {
                 entries.push((name, meta));
                 Ok(())
@@ -142,7 +148,7 @@ impl Streams {
 
     pub(super) fn stream(
         self,
-        reader: &mut BufReader<File>,
+        reader: &mut BufReader<ArchiveReader>,
         options: &ExtractOptions<'_>,
         mut consume: impl FnMut(usize, &mut dyn Read) -> Result<()>,
     ) -> Result<()> {
@@ -200,7 +206,7 @@ fn drain(input: &mut dyn Read, limit: u64, check: &mut Check<'_>) -> Result<u64>
 }
 
 fn walk_tar_seek(
-    reader: &mut BufReader<File>,
+    reader: &mut BufReader<ArchiveReader>,
     file_len: u64,
     options: &ExtractOptions<'_>,
     check: &mut Check<'_>,

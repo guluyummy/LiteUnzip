@@ -144,6 +144,9 @@ fn run(request: Request, state: &State, ctx: &egui::Context) -> Outcome {
         password: (!request.password.is_empty()).then_some(request.password.as_bytes()),
         dry_run: request.preview,
         selected_paths: request.selected_paths,
+        // Allow large desktop multi-volume archives (e.g. 50+ GiB split RAR/7z).
+        max_bytes: 256 << 30,
+        max_entries: 500_000,
         ..Default::default()
     };
     let mut last_frame = Instant::now();

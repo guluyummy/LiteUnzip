@@ -1,6 +1,6 @@
 project:
   name: LiteUnzip
-  version: 0.9.1
+  version: 0.10.0
   description: macOS 上预览并修复 ZIP 中文文件名乱码的安全解压工具，支持 ZIP、7z、RAR。
 release:
   github:

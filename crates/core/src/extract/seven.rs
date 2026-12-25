@@ -8,7 +8,10 @@ pub(super) struct Seven {
     password: Password,
 }
 
-pub(crate) fn list_seven(reader: &mut BufReader<File>, encoding: Option<&str>) -> Result<Listing> {
+pub(crate) fn list_seven(
+    reader: &mut BufReader<ArchiveReader>,
+    encoding: Option<&str>,
+) -> Result<Listing> {
     let options = ExtractOptions {
         encoding,
         ..Default::default()
@@ -18,7 +21,7 @@ pub(crate) fn list_seven(reader: &mut BufReader<File>, encoding: Option<&str>) -
 
 impl Seven {
     pub(super) fn open(
-        reader: &mut BufReader<File>,
+        reader: &mut BufReader<ArchiveReader>,
         options: &ExtractOptions<'_>,
     ) -> Result<(Self, Listing)> {
         ensure!(
@@ -97,7 +100,7 @@ impl Seven {
 
     pub(super) fn stream(
         self,
-        reader: &mut BufReader<File>,
+        reader: &mut BufReader<ArchiveReader>,
         mut consume: impl FnMut(usize, &mut dyn Read) -> Result<()>,
     ) -> Result<()> {
         // ArchiveReader visits unowned empty entries last. Walk by index instead,

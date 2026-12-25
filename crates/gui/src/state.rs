@@ -14,6 +14,7 @@ use zip_names::{ArchiveFormat, ExtractionPlan};
 
 pub const ARCHIVE_EXTENSIONS: &[&str] = &[
     "zip", "7z", "rar", "tar", "gz", "xz", "bz2", "tgz", "txz", "tbz2", "tbz", "gzip", "bzip2",
+    "001", "exe",
 ];
 
 #[derive(Default)]
@@ -87,28 +88,27 @@ impl Window {
 
     pub fn format_badge(&self) -> Option<String> {
         let fmt = self.format?;
-        Some(match fmt {
-            ArchiveFormat::Tar => "TAR".into(),
-            ArchiveFormat::Gz => "GZ".into(),
-            ArchiveFormat::Xz => "XZ".into(),
-            ArchiveFormat::Bz2 => "BZ2".into(),
-            ArchiveFormat::TarGz => "TAR.GZ".into(),
-            ArchiveFormat::TarXz => "TAR.XZ".into(),
-            ArchiveFormat::TarBz2 => "TAR.BZ2".into(),
-            ArchiveFormat::Zip => "ZIP".into(),
-            ArchiveFormat::SevenZ => "7z".into(),
-            ArchiveFormat::Rar => {
-                let vols = self.plan.as_ref().map_or(1, |p| p.volumes);
-                if vols > 1 {
-                    if self.lang().is_en() {
-                        format!("RAR · {vols} parts")
-                    } else {
-                        format!("RAR · {vols} 卷")
-                    }
-                } else {
-                    "RAR".into()
-                }
+        let base = match fmt {
+            ArchiveFormat::Tar => "TAR",
+            ArchiveFormat::Gz => "GZ",
+            ArchiveFormat::Xz => "XZ",
+            ArchiveFormat::Bz2 => "BZ2",
+            ArchiveFormat::TarGz => "TAR.GZ",
+            ArchiveFormat::TarXz => "TAR.XZ",
+            ArchiveFormat::TarBz2 => "TAR.BZ2",
+            ArchiveFormat::Zip => "ZIP",
+            ArchiveFormat::SevenZ => "7z",
+            ArchiveFormat::Rar => "RAR",
+        };
+        let vols = self.plan.as_ref().map_or(1, |p| p.volumes);
+        Some(if vols > 1 {
+            if self.lang().is_en() {
+                format!("{base} · {vols} parts")
+            } else {
+                format!("{base} · {vols} 卷")
             }
+        } else {
+            base.into()
         })
     }
 

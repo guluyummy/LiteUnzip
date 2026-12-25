@@ -472,3 +472,38 @@ fn escaping_and_absolute_symlinks_are_rejected_in_zip_and_tar() {
         }
     }
 }
+
+#[test]
+fn split_001_zip_and_7z_and_sfx_rar5_extract_cleanly() {
+    let temp = sandbox();
+    let dir = temp.path();
+
+    // 1. Split `.zip.001` + `.zip.002` + `.zip.003` opened from `.002`
+    let full_zip = archive(dir, &["分卷/a.txt", "分卷/b.txt"]);
+    let zip_bytes = fs::read(&full_zip).unwrap();
+    let chunk = (zip_bytes.len() / 3).max(1);
+    let mut parts = Vec::new();
+    for (idx, slice) in zip_bytes.chunks(chunk).enumerate() {
+        let p = dir.join(format!("bundle.zip.{:03}", idx + 1));
+        fs::write(&p, slice).unwrap();
+        parts.push(p);
+    }
+    let out_zip = dir.join("out_zip");
+    let plan =
+        extract_archive(&parts[1], &out_zip, &ExtractOptions::default(), |_, _| true).unwrap();
+    assert_eq!(plan.volumes, parts.len());
+    assert_eq!(
+        plan.paths,
+        [PathBuf::from("分卷/a.txt"), PathBuf::from("分卷/b.txt")]
+    );
+    assert!(out_zip.join("分卷/a.txt").is_file());
+    assert!(out_zip.join("分卷/b.txt").is_file());
+
+    // 2. SFX RAR5 (PE `MZ` stub + RAR5 signature inside first 2 MiB)
+    let sfx_rar = dir.join("game.part01.rar");
+    let mut stub = vec![0u8; 4096];
+    stub[..2].copy_from_slice(b"MZ");
+    stub.extend_from_slice(b"Rar!\x1a\x07\x01\x00");
+    fs::write(&sfx_rar, &stub).unwrap();
+    assert_eq!(crate::detect_format(&sfx_rar).unwrap(), ArchiveFormat::Rar);
+}

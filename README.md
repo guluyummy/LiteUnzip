@@ -2,7 +2,7 @@
 
 仅支持 macOS。可预览压缩包、修复 ZIP 中文文件名乱码，按需安全解压 ZIP、7z、RAR（含分卷）、TAR、GZ、XZ、BZ2 及压缩 TAR。支持中英文双语界面与原生独立偏好设置窗口。
 
-当前桌面版 `zip-gui` 为 **v0.9.1**，命令行工具 `zip-list` 和核心库 `zip-names` 均为 `v0.6.0`。
+当前桌面版 `zip-gui` 为 **v0.10.0**，命令行工具 `zip-list` 和核心库 `zip-names` 均为 `v0.6.0`。
 
 ### 获取应用
 
@@ -69,7 +69,7 @@ cargo run --locked -- extract 资料.part1.rar --dry-run -d output
 cargo run --locked -- extract 资料.part1.rar -d output
 ```
 
-分卷请保留原名，将 `资料.part1.rar`、`资料.part2.rar` 等全部放在同一目录，只打开首卷。程序会尝试从后续卷定位首卷。缺卷时先补齐，勿逐卷解压。当前源码通过 [本地补丁](vendor/unrar-ng-0.7.7/PATCH.md) 修复了分卷 RAR5 换卷时可能出现的崩溃。请保留完整的 `vendor` 目录并重新构建。
+分卷请保留原名，将 `资料.part1.rar`、`资料.part2.rar`（含 WinRAR 自解压 SFX 首卷 `.part01.rar`/`.exe`）或通用分段分卷（`.7z.001`、`.zip.001`、`.tar.gz.001` 等）全部放在同一目录，打开任意卷即可自动定位首卷。缺卷时先补齐，勿逐卷解压。桌面端默认上限为 `256 GiB` / `500,000` 条目，支持大型游戏与镜像分卷包。当前源码通过 [本地补丁](vendor/unrar-ng-0.7.7/PATCH.md) 修复了分卷 RAR5 换卷时可能出现的崩溃。请保留完整的 `vendor` 目录并重新构建。
 
 ## 核心库接口
 

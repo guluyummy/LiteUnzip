@@ -6,7 +6,7 @@ pub(super) struct Zip {
 }
 impl Zip {
     pub(super) fn open(
-        mut reader: &mut BufReader<File>,
+        mut reader: &mut BufReader<ArchiveReader>,
         options: &ExtractOptions<'_>,
         check: &mut Check<'_>,
     ) -> Result<(Self, Listing)> {
@@ -17,8 +17,7 @@ impl Zip {
         ensure!(
             central
                 .get_ref()
-                .metadata()?
-                .len()
+                .len()?
                 .checked_sub(start)
                 .is_some_and(|n| n <= 64 << 20),
             "中央目录越界或超过 64 MiB"
@@ -39,7 +38,7 @@ impl Zip {
         &self,
         i: usize,
         name: &str,
-        mut reader: &mut BufReader<File>,
+        mut reader: &mut BufReader<ArchiveReader>,
     ) -> Result<()> {
         let entry = &self.entries[i];
         let start = self.start;
@@ -100,7 +99,7 @@ impl Zip {
     pub(super) fn read_symlink_target(
         &self,
         i: usize,
-        reader: &mut BufReader<File>,
+        reader: &mut BufReader<ArchiveReader>,
     ) -> Result<Option<String>> {
         let entry = &self.entries[i];
         if !entry.is_symlink() || entry.encrypted() {
@@ -120,7 +119,7 @@ impl Zip {
     }
     pub(super) fn stream(
         self,
-        reader: &mut BufReader<File>,
+        reader: &mut BufReader<ArchiveReader>,
         options: &ExtractOptions<'_>,
         items: &[Item],
         mut consume: impl FnMut(usize, &mut dyn Read) -> Result<()>,

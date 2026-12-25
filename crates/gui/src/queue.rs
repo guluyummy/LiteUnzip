@@ -49,11 +49,21 @@ fn is_first_volume(path: &Path) -> bool {
         return false;
     };
     let lower = name.to_ascii_lowercase();
-    let Some(stem) = lower.strip_suffix(".rar") else {
-        return false;
-    };
-    stem.rsplit_once(".part")
-        .is_none_or(|(_, number)| number.parse::<u32>() == Ok(1))
+    if let Some(stem) = lower
+        .strip_suffix(".rar")
+        .or_else(|| lower.strip_suffix(".exe"))
+    {
+        return stem
+            .rsplit_once(".part")
+            .is_none_or(|(_, number)| number.parse::<u32>() == Ok(1));
+    }
+    if let Some((_, ext)) = lower.rsplit_once('.')
+        && (3..=4).contains(&ext.len())
+        && ext.bytes().all(|b| b.is_ascii_digit())
+    {
+        return ext.parse::<u32>() == Ok(1);
+    }
+    false
 }
 
 fn volume_key(path: &Path) -> PathBuf {
@@ -63,7 +73,7 @@ fn volume_key(path: &Path) -> PathBuf {
     let Some((stem, ext)) = name.rsplit_once('.') else {
         return path.to_owned();
     };
-    if ext.eq_ignore_ascii_case("rar") {
+    if ext.eq_ignore_ascii_case("rar") || ext.eq_ignore_ascii_case("exe") {
         if let Some((base, part)) = stem.rsplit_once('.')
             && let Some(digits) = part.to_ascii_lowercase().strip_prefix("part")
             && !digits.is_empty()
@@ -71,13 +81,18 @@ fn volume_key(path: &Path) -> PathBuf {
         {
             return path.with_file_name(format!("{base}.part1.rar"));
         }
-        return path.with_file_name(format!("{stem}.rar"));
+        if ext.eq_ignore_ascii_case("rar") {
+            return path.with_file_name(format!("{stem}.rar"));
+        }
     }
     if ext.len() == 3
         && matches!(ext.as_bytes()[0], b'r' | b'R')
         && ext.as_bytes()[1..].iter().all(u8::is_ascii_digit)
     {
         return path.with_file_name(format!("{stem}.rar"));
+    }
+    if let Some(first) = zip_names::split_first_volume(path) {
+        return first;
     }
     path.to_owned()
 }
@@ -92,6 +107,8 @@ fn volumes_keep_first_seen_order_and_parent() {
             "a/x.PART01.RAR",
             "y.r00",
             "y.rar",
+            "s.7z.002",
+            "s.7z.001",
             "z.zip",
             "z.zip",
         ]
@@ -99,6 +116,13 @@ fn volumes_keep_first_seen_order_and_parent() {
     );
     assert_eq!(
         q.pending,
-        ["a/x.PART01.RAR", "b/x.part1.rar", "y.rar", "z.zip"].map(PathBuf::from)
+        [
+            "a/x.PART01.RAR",
+            "b/x.part1.rar",
+            "y.rar",
+            "s.7z.001",
+            "z.zip",
+        ]
+        .map(PathBuf::from)
     );
 }
