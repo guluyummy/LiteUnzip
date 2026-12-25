@@ -782,3 +782,81 @@ fn preview_ink_tracks_controls_at_display_scales() {
         }
     }
 }
+
+#[test]
+fn empty_settings_button_single_line_and_live_theme_and_english_switch() {
+    use crate::i18n::Language;
+    use eframe::egui::ThemePreference;
+
+    let ctx = egui::Context::default();
+    let _ = crate::fonts::install(&ctx);
+    crate::tone::apply(&ctx);
+    let mut h = Harness {
+        app: Window::default(),
+        ctx,
+    };
+
+    // 1. Settings button on empty view stays strictly single-line in both Zh and En.
+    for (lang, expected) in [(Language::Zh, "偏好设置"), (Language::En, "Settings")] {
+        h.app.prefs.language = lang;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(440., 310.))),
+            ..Default::default()
+        };
+        let output = h.ctx.run(input, |ctx| views::render(&mut h.app, ctx));
+        let mut found = false;
+        for s in &output.shapes {
+            if let egui::Shape::Text(t) = &s.shape
+                && t.galley.text() == expected
+            {
+                assert_eq!(
+                    t.galley.rows.len(),
+                    1,
+                    "{expected:?} must stay on a single line"
+                );
+                found = true;
+            }
+        }
+        assert!(found, "missing {expected:?} button on empty view");
+    }
+
+    // 2. Switching Light/Dark in Preferences updates palette immediately and reverts on Escape.
+    h.app.prefs.language = Language::Zh;
+    h.app.prefs.theme = ThemePreference::Dark;
+    h.ctx.set_theme(ThemePreference::Dark);
+    h.frame(Default::default());
+    assert_eq!(h.ctx.theme(), egui::Theme::Dark);
+    assert_eq!(
+        crate::tone::palette(&h.ctx).bg,
+        crate::tone::TonePalette::DARK.bg
+    );
+
+    h.app.editor.open(&h.app.prefs);
+    h.frame(Default::default());
+    h.click("浅色");
+    h.frame(Default::default());
+    assert_eq!(h.ctx.theme(), egui::Theme::Light);
+    assert_eq!(
+        crate::tone::palette(&h.ctx).bg,
+        crate::tone::TonePalette::LIGHT.bg
+    );
+
+    // Clicking English switches the preferences dialog live.
+    h.click("English");
+    let labels = h.frame(Default::default());
+    assert!(labels.iter().any(|(s, _)| s == "Save"));
+
+    // Escape discards edits and reverts theme back to Dark.
+    h.frame(RawInput {
+        events: vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+        ..Default::default()
+    });
+    assert!(!h.app.editor.is_open());
+    assert_eq!(h.ctx.theme(), egui::Theme::Dark);
+}

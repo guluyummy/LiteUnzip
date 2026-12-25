@@ -10,6 +10,7 @@ pub struct Tree {
 
 pub struct Row {
     pub name: String,
+    name_lower: String,
     pub depth: usize,
     pub expanded: bool,
     pub selected: bool,
@@ -49,8 +50,11 @@ impl Tree {
                 }
                 let parent = stack.last().copied();
                 stack.push(tree.rows.len());
+                let owned = name.into_owned();
+                let name_lower = owned.to_lowercase();
                 tree.rows.push(Row {
-                    name: name.into_owned(),
+                    name: owned,
+                    name_lower,
                     depth,
                     source,
                     parent,
@@ -89,8 +93,7 @@ impl Tree {
         }
         let mut matches = vec![false; self.rows.len()];
         for (i, row) in self.rows.iter().enumerate() {
-            matches[i] =
-                row.parent.is_some_and(|p| matches[p]) || row.name.to_lowercase().contains(&query);
+            matches[i] = row.parent.is_some_and(|p| matches[p]) || row.name_lower.contains(&query);
         }
         for (i, row) in self.rows.iter().enumerate().rev() {
             if matches[i]
@@ -104,29 +107,55 @@ impl Tree {
     }
 
     pub fn select(&mut self, index: Option<usize>, selected: bool) {
-        let range = index.map_or(0..self.rows.len(), |i| i..self.rows[i].end);
-        for row in &mut self.rows[range] {
-            row.selected = selected;
-            row.partial = false;
-        }
-        // A partially selected explicit directory must never request its whole subtree.
-        self.count = 0;
-        for i in (0..self.rows.len()).rev() {
-            if self.rows[i].folder(i) {
-                let mut child = i + 1;
-                let mut all = true;
-                let mut any = false;
-                while child < self.rows[i].end {
-                    let row = &self.rows[child];
-                    all &= row.selected;
-                    any |= row.selected || row.partial;
-                    child = row.end;
+        match index {
+            None => {
+                self.count = 0;
+                for row in &mut self.rows {
+                    row.selected = selected;
+                    row.partial = false;
+                    if selected && row.entry.is_some() {
+                        self.count += 1;
+                    }
                 }
-                self.rows[i].selected = all;
-                self.rows[i].partial = any && !all;
             }
-            if self.rows[i].selected && self.rows[i].entry.is_some() {
-                self.count += 1;
+            Some(root) => {
+                let end = self.rows[root].end;
+                for row in &mut self.rows[root..end] {
+                    if row.entry.is_some() && row.selected != selected {
+                        if selected {
+                            self.count += 1;
+                        } else {
+                            self.count -= 1;
+                        }
+                    }
+                    row.selected = selected;
+                    row.partial = false;
+                }
+                // A partially selected explicit directory must never request its whole subtree.
+                // Only ancestors of `root` can change state.
+                let mut cur = self.rows[root].parent;
+                while let Some(i) = cur {
+                    let mut child = i + 1;
+                    let mut all = true;
+                    let mut any = false;
+                    while child < self.rows[i].end {
+                        let row = &self.rows[child];
+                        all &= row.selected;
+                        any |= row.selected || row.partial;
+                        child = row.end;
+                    }
+                    let prev = self.rows[i].selected;
+                    self.rows[i].selected = all;
+                    self.rows[i].partial = any && !all;
+                    if self.rows[i].entry.is_some() && prev != all {
+                        if all {
+                            self.count += 1;
+                        } else {
+                            self.count -= 1;
+                        }
+                    }
+                    cur = self.rows[i].parent;
+                }
             }
         }
     }

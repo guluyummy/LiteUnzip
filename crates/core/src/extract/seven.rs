@@ -59,11 +59,15 @@ impl Seven {
     pub(super) fn entry(&self, i: usize) -> Metadata {
         let file = &self.archive.files[i];
         let attributes = file.windows_attributes;
-        let kind = (attributes >> 16) & 0o170000;
+        let unix_mode = attributes >> 16;
+        let kind = unix_mode & 0o170000;
         Metadata {
             size: file.size,
             encrypted: file.has_stream && self.archive.is_file_encrypted(i),
             directory: file.is_directory,
+            executable: !file.is_directory && (unix_mode & 0o111) != 0,
+            symlink: false,
+            symlink_target: None,
             attributes,
             dangerous: file.is_anti_item
                 || (file.is_directory && file.has_stream)

@@ -1,5 +1,5 @@
 //! Keep the preferences and editor across Window::open resets. Call show each frame.
-use crate::tone;
+use crate::{i18n::Language, tone};
 use eframe::egui::{self, ThemePreference};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -19,6 +19,7 @@ const HEADER: &str = "zip-gui-preferences-v1";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preferences {
     pub theme: ThemePreference,
+    pub language: Language,
     pub default_directory: Option<PathBuf>,
     pub open_on_finish: bool,
     pub close_on_finish: bool,
@@ -31,6 +32,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: ThemePreference::System,
+            language: Language::Zh,
             default_directory: None,
             open_on_finish: false,
             close_on_finish: false,
@@ -103,13 +105,22 @@ impl Preferences {
                 .and_then(|s| s.parse::<bool>().ok())
                 .ok_or_else(invalid)
         };
+        let open_on_finish = flag()?;
+        let close_on_finish = flag()?;
+        let filter_metadata = flag()?;
+        let collapse_duplicate_dirs = flag()?;
+        let language = match fields.next() {
+            None => Language::Zh,
+            Some(code) => Language::parse(code).ok_or_else(invalid)?,
+        };
         let prefs = Self {
             theme,
+            language,
             encoding,
-            open_on_finish: flag()?,
-            close_on_finish: flag()?,
-            filter_metadata: flag()?,
-            collapse_duplicate_dirs: flag()?,
+            open_on_finish,
+            close_on_finish,
+            filter_metadata,
+            collapse_duplicate_dirs,
             default_directory: (!directory.is_empty()).then(|| PathBuf::from(directory)),
         };
         if fields.next().is_some()
@@ -150,12 +161,13 @@ impl Preferences {
         let result = (|| {
             write!(
                 file,
-                "{HEADER} {theme} {} {} {} {} {}\n{directory}",
+                "{HEADER} {theme} {} {} {} {} {} {}\n{directory}",
                 self.encoding.unwrap_or("auto"),
                 self.open_on_finish,
                 self.close_on_finish,
                 self.filter_metadata,
-                self.collapse_duplicate_dirs
+                self.collapse_duplicate_dirs,
+                self.language.as_str(),
             )?;
             file.sync_all()?;
             fs::rename(&temp, path)
@@ -188,86 +200,440 @@ impl PreferencesWindow {
         let Some(draft) = self.draft.as_mut() else {
             return false;
         };
+        let lang = draft.language;
         let p = tone::palette(ctx);
+        let prev_theme = draft.theme;
+        let prev_lang = draft.language;
         let mut open = true;
         let mut save = false;
-        egui::Window::new("偏好设置")
-            .open(&mut open)
+
+        const PAD: f32 = 24.0;
+        const ROW_H: f32 = 36.0;
+        const ROW_GAP: f32 = 12.0;
+        const COL_GAP: f32 = 16.0;
+        const BODY_SIZE: f32 = 14.0;
+        const TITLE_SIZE: f32 = 17.0;
+
+        // Track viewport width dynamically up to 520px so resizing the window resizes the panel.
+        let vp = ctx.content_rect();
+        let compact = vp.width() < 544.0 || vp.height() < 420.0;
+        let pad = if compact { 16.0 } else { PAD };
+        let row_h = if compact { 30.0 } else { ROW_H };
+        let row_gap = if compact { 8.0 } else { ROW_GAP };
+        let outer_w = 520.0_f32.min((vp.width() - 24.0).max(320.0));
+        let inner_w = (outer_w - pad * 2.0).max(272.0);
+        let label_w = if inner_w >= 380.0 { 150.0 } else { 96.0 };
+        let control_w = (inner_w - label_w - COL_GAP).max(140.0);
+
+        let frame = egui::Frame::window(&ctx.style())
+            .fill(p.bg_popover)
+            .stroke(egui::Stroke::new(1.0_f32, p.border))
+            .corner_radius(tone::geometry::RADIUS_MD)
+            .inner_margin(egui::Margin::same(pad as i8));
+
+        egui::Window::new(lang.pick("偏好设置", "Preferences"))
+            .id(egui::Id::new("preferences_window"))
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
+            .frame(frame)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .default_width(310.0)
+            .min_width(inner_w)
+            .max_width(inner_w)
             .show(ctx, |ui| {
-                let height = (ctx.content_rect().height() - 124.0).max(80.0);
-                egui::ScrollArea::vertical()
-                    .max_height(height)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("外观");
-                            for (theme, label) in [
-                                (ThemePreference::System, "跟随系统"),
-                                (ThemePreference::Light, "浅色"),
-                                (ThemePreference::Dark, "深色"),
-                            ] {
-                                ui.selectable_value(&mut draft.theme, theme, label);
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("默认目录");
-                            if ui.add(tone::secondary_button("选择…", p)).clicked()
-                                && let Some(dir) = rfd::FileDialog::new().pick_folder()
-                            {
-                                draft.default_directory = Some(dir);
-                            }
-                            if draft.default_directory.is_some() && ui.button("恢复默认").clicked()
-                            {
-                                draft.default_directory = None;
-                            }
-                        });
-                        let path = draft
-                            .default_directory
-                            .as_deref()
-                            .and_then(Path::to_str)
-                            .unwrap_or("压缩包所在目录");
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(path).color(p.ink_muted))
-                                .truncate(),
+                ui.set_width(inner_w);
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, row_gap);
+
+                // Header: 17px bold title + close button
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(lang.pick("偏好设置", "Preferences"))
+                            .size(TITLE_SIZE)
+                            .color(p.ink)
+                            .strong(),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let close_btn = egui::Button::new(
+                            egui::RichText::new("×").size(16.0).color(p.ink_muted),
                         )
-                        .on_hover_text(path);
-                        ui.horizontal(|ui| {
-                            ui.label("ZIP 文件名编码");
-                            egui::ComboBox::from_id_salt("preferred_encoding")
-                                .selected_text(draft.encoding.unwrap_or("自动检测"))
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut draft.encoding, None, "自动检测");
-                                    for &code in ENCODINGS {
-                                        ui.selectable_value(&mut draft.encoding, Some(code), code);
-                                    }
-                                });
-                        });
-                        ui.checkbox(&mut draft.filter_metadata, "过滤 macOS 元数据");
-                        ui.checkbox(&mut draft.collapse_duplicate_dirs, "折叠连续同名目录");
-                        ui.checkbox(&mut draft.open_on_finish, "解压成功后打开目录");
-                        ui.checkbox(&mut draft.close_on_finish, "解压成功后关闭窗口");
-                        if let Some(error) = &self.error {
-                            ui.colored_label(p.danger_ink, error);
+                        .fill(egui::Color32::TRANSPARENT)
+                        .stroke(egui::Stroke::NONE)
+                        .min_size(egui::vec2(26.0, 26.0));
+                        if ui.add(close_btn).clicked() {
+                            open = false;
                         }
                     });
-                save = ui.add(tone::primary_button("保存设置", p)).clicked();
+                });
+
+                let max_scroll_h = (vp.height() - pad * 2.0 - 94.0).max(80.0);
+                egui::ScrollArea::vertical()
+                    .max_height(max_scroll_h)
+                    .show(ui, |ui| {
+                        ui.set_width(inner_w);
+                        ui.spacing_mut().item_spacing.y = row_gap;
+
+                        // Row 1: Theme segmented control
+                        pref_row(
+                            ui,
+                            label_w,
+                            COL_GAP,
+                            control_w,
+                            row_h,
+                            lang.pick("外观", "Theme"),
+                            BODY_SIZE,
+                            p,
+                            |ui| {
+                                segmented(
+                                    ui,
+                                    control_w,
+                                    &mut draft.theme,
+                                    &[
+                                        (ThemePreference::System, lang.pick("跟随系统", "System")),
+                                        (ThemePreference::Light, lang.pick("浅色", "Light")),
+                                        (ThemePreference::Dark, lang.pick("深色", "Dark")),
+                                    ],
+                                    BODY_SIZE,
+                                    p,
+                                );
+                            },
+                        );
+
+                        // Row 2: Language segmented control
+                        pref_row(
+                            ui,
+                            label_w,
+                            COL_GAP,
+                            control_w,
+                            row_h,
+                            lang.pick("语言", "Language"),
+                            BODY_SIZE,
+                            p,
+                            |ui| {
+                                segmented(
+                                    ui,
+                                    control_w,
+                                    &mut draft.language,
+                                    &[(Language::Zh, "中文"), (Language::En, "English")],
+                                    BODY_SIZE,
+                                    p,
+                                );
+                            },
+                        );
+
+                        // Row 3: Default directory
+                        pref_row(
+                            ui,
+                            label_w,
+                            COL_GAP,
+                            control_w,
+                            row_h,
+                            lang.pick("默认目录", "Default folder"),
+                            BODY_SIZE,
+                            p,
+                            |ui| {
+                                let path = draft
+                                    .default_directory
+                                    .as_deref()
+                                    .and_then(Path::to_str)
+                                    .unwrap_or_else(|| {
+                                        lang.pick("压缩包所在目录", "Same folder as archive")
+                                    });
+                                let reset_w = if draft.default_directory.is_some() {
+                                    68.0
+                                } else {
+                                    0.0
+                                };
+                                let choose_w = 72.0;
+                                let text_w = (control_w - choose_w - reset_w - 12.0).max(60.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(text_w, row_h),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(path)
+                                                    .size(BODY_SIZE)
+                                                    .color(p.ink_muted),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(path);
+                                    },
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if draft.default_directory.is_some()
+                                            && ui
+                                                .add(
+                                                    tone::secondary_button(
+                                                        lang.pick("恢复", "Reset"),
+                                                        p,
+                                                    )
+                                                    .min_size(egui::vec2(56.0, 28.0)),
+                                                )
+                                                .clicked()
+                                        {
+                                            draft.default_directory = None;
+                                        }
+                                        if ui
+                                            .add(
+                                                tone::secondary_button(
+                                                    lang.pick("选择…", "Choose…"),
+                                                    p,
+                                                )
+                                                .min_size(egui::vec2(64.0, 28.0)),
+                                            )
+                                            .clicked()
+                                            && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                                        {
+                                            draft.default_directory = Some(dir);
+                                        }
+                                    },
+                                );
+                            },
+                        );
+
+                        // Row 4: ZIP encoding
+                        pref_row(
+                            ui,
+                            label_w,
+                            COL_GAP,
+                            control_w,
+                            row_h,
+                            lang.pick("ZIP 文件名编码", "ZIP encoding"),
+                            BODY_SIZE,
+                            p,
+                            |ui| {
+                                let auto_label = lang.pick("自动检测", "Auto-detect");
+                                egui::ComboBox::from_id_salt("preferred_encoding")
+                                    .width(control_w)
+                                    .selected_text(
+                                        egui::RichText::new(draft.encoding.unwrap_or(auto_label))
+                                            .size(BODY_SIZE),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut draft.encoding,
+                                            None,
+                                            egui::RichText::new(auto_label).size(BODY_SIZE),
+                                        );
+                                        for &code in ENCODINGS {
+                                            ui.selectable_value(
+                                                &mut draft.encoding,
+                                                Some(code),
+                                                egui::RichText::new(code).size(BODY_SIZE),
+                                            );
+                                        }
+                                    });
+                            },
+                        );
+
+                        // Row 5-8: Boolean options aligned on the exact same right column
+                        for (label, value, desc) in [
+                            (
+                                lang.pick("元数据过滤", "Metadata"),
+                                &mut draft.filter_metadata,
+                                lang.pick("过滤 macOS 元数据", "Skip macOS metadata"),
+                            ),
+                            (
+                                lang.pick("目录整理", "Folders"),
+                                &mut draft.collapse_duplicate_dirs,
+                                lang.pick("折叠连续同名目录", "Collapse duplicate folders"),
+                            ),
+                            (
+                                lang.pick("完成后打开", "After extract"),
+                                &mut draft.open_on_finish,
+                                lang.pick("解压成功后打开目录", "Open folder after extraction"),
+                            ),
+                            (
+                                lang.pick("完成后关闭", "Auto close"),
+                                &mut draft.close_on_finish,
+                                lang.pick("解压成功后关闭窗口", "Close window after extraction"),
+                            ),
+                        ] {
+                            pref_row(
+                                ui,
+                                label_w,
+                                COL_GAP,
+                                control_w,
+                                row_h,
+                                label,
+                                BODY_SIZE,
+                                p,
+                                |ui| {
+                                    ui.checkbox(
+                                        value,
+                                        egui::RichText::new(desc).size(BODY_SIZE).color(p.ink),
+                                    );
+                                },
+                            );
+                        }
+
+                        if let Some(error) = &self.error {
+                            ui.colored_label(
+                                p.danger_ink,
+                                egui::RichText::new(error).size(BODY_SIZE),
+                            );
+                        }
+                    });
+
+                // Footer: Save button bottom-right, 120px wide
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    save = ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(lang.pick("保存设置", "Save"))
+                                    .size(BODY_SIZE)
+                                    .color(p.ink_on_primary)
+                                    .strong(),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .fill(p.primary)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(tone::geometry::RADIUS_SM)
+                            .min_size(egui::vec2(120.0, 36.0)),
+                        )
+                        .clicked();
+                });
             });
+        // Live-preview theme and window title immediately while editing.
+        if draft.theme != prev_theme {
+            ctx.set_theme(draft.theme);
+            ctx.request_repaint();
+        }
+        if draft.language != prev_lang {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                draft.language.window_title().into(),
+            ));
+            ctx.request_repaint();
+        }
         if !open || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            // Revert any live-previewed theme/title changes when discarding edits.
+            ctx.set_theme(prefs.theme);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                prefs.language.window_title().into(),
+            ));
+            ctx.request_repaint();
             self.draft = None;
         } else if save {
             match draft.save() {
                 Ok(()) => {
                     ctx.set_theme(draft.theme);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                        draft.language.window_title().into(),
+                    ));
+                    ctx.request_repaint();
                     *prefs = self.draft.take().unwrap();
                     return true;
                 }
-                Err(e) => self.error = Some(format!("无法保存设置：{e}")),
+                Err(e) => {
+                    self.error = Some(format!(
+                        "{}{e}",
+                        draft
+                            .language
+                            .pick("无法保存设置：", "Failed to save settings: ")
+                    ))
+                }
             }
         }
         false
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pref_row(
+    ui: &mut egui::Ui,
+    label_w: f32,
+    col_gap: f32,
+    control_w: f32,
+    row_h: f32,
+    label: &str,
+    font_size: f32,
+    p: &tone::TonePalette,
+    content: impl FnOnce(&mut egui::Ui),
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = col_gap;
+        ui.allocate_ui_with_layout(
+            egui::vec2(label_w, row_h),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(label_w);
+                ui.label(
+                    egui::RichText::new(label)
+                        .size(font_size)
+                        .color(p.ink_secondary),
+                );
+            },
+        );
+        ui.allocate_ui_with_layout(
+            egui::vec2(control_w, row_h),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(control_w);
+                content(ui);
+            },
+        );
+    });
+}
+
+fn segmented<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    width: f32,
+    current: &mut T,
+    options: &[(T, &str)],
+    font_size: f32,
+    p: &tone::TonePalette,
+) {
+    let height = 32.0;
+    let pad = 2.0;
+    let (track_rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect(
+        track_rect,
+        egui::CornerRadius::same(tone::geometry::RADIUS_SM),
+        p.bg_recessed,
+        egui::Stroke::new(1.0_f32, p.border),
+        egui::StrokeKind::Inside,
+    );
+
+    let inner = track_rect.shrink(pad);
+    let count = options.len().max(1) as f32;
+    let seg_w = inner.width() / count;
+    for (idx, &(value, label)) in options.iter().enumerate() {
+        let seg_rect = egui::Rect::from_min_size(
+            egui::pos2(inner.left() + seg_w * idx as f32, inner.top()),
+            egui::vec2(seg_w, inner.height()),
+        );
+        let resp = ui.interact(
+            seg_rect,
+            ui.id().with(("seg", idx, label)),
+            egui::Sense::click(),
+        );
+        let selected = *current == value;
+        if resp.clicked() {
+            *current = value;
+        }
+        if selected {
+            painter.rect(
+                seg_rect,
+                egui::CornerRadius::same(4),
+                p.bg_surface,
+                egui::Stroke::new(1.0_f32, p.border_strong),
+                egui::StrokeKind::Inside,
+            );
+        } else if resp.hovered() {
+            painter.rect_filled(seg_rect, egui::CornerRadius::same(4), p.bg_hover);
+        }
+        let color = if selected { p.ink } else { p.ink_muted };
+        let galley = painter.layout_no_wrap(
+            label.to_owned(),
+            egui::FontId::proportional(font_size),
+            color,
+        );
+        let pos = seg_rect.center() - galley.size() / 2.0;
+        painter.galley(pos, galley, color);
     }
 }
 
@@ -285,6 +651,7 @@ mod tests {
         prefs.save_to(&path).unwrap();
         prefs = Preferences {
             theme: ThemePreference::Dark,
+            language: Language::En,
             default_directory: Some(dir.path().join("中文\n = ")),
             encoding: Some("GBK"),
             open_on_finish: true,

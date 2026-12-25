@@ -1,6 +1,7 @@
 mod fonts;
 #[cfg(test)]
 mod gui_tests;
+mod i18n;
 mod icons;
 mod job;
 #[cfg(any(target_os = "macos", test))]
@@ -63,6 +64,9 @@ fn main() -> eframe::Result {
             match preferences::Preferences::load() {
                 Ok(prefs) => {
                     ctx.set_theme(prefs.theme);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                        prefs.language.window_title().into(),
+                    ));
                     app.prefs = prefs;
                 }
                 Err(err) => {

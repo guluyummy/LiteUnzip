@@ -306,7 +306,7 @@ fn no_follow_and_no_replace_even_after_planning() {
     let parent = File::open(dir).unwrap();
     let mut stage = output::Stage::new(&parent).unwrap();
     let path = Path::new("race");
-    stage.file(path).unwrap();
+    stage.file(path, false).unwrap();
     fs::write(dir.join(path), b"existing").unwrap();
     assert!(stage.publish(path).is_err());
     assert_eq!(fs::read(dir.join(path)).unwrap(), b"existing");
@@ -324,5 +324,151 @@ fn corrupt_second_entry_rolls_back_staging_and_new_parents() {
         let dest = temp.path().join("out/sub");
         assert!(extract_zip(&zip, &dest, None, false).is_err());
         assert!(!temp.path().join("out").exists());
+    }
+}
+
+#[test]
+fn macos_app_bundle_preserves_extension_wraps_contents_restores_exec_and_safe_symlinks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = sandbox();
+    let dir = temp.path();
+
+    // 1. Archive named `Demo.app.zip` packed from inside `Demo.app` (only `Contents/...`),
+    //    containing an executable binary (with dangerous SUID bit that must be stripped),
+    //    a regular plist, and a safe Framework relative symlink `Versions/Current -> A`.
+    let app_zip = dir.join("Demo.app.zip");
+    {
+        let mut w = ZipWriter::new(File::create(&app_zip).unwrap());
+        let exec_opts = SimpleFileOptions::default().unix_permissions(0o6777);
+        w.start_file("Contents/MacOS/demo", exec_opts).unwrap();
+        w.write_all(b"#!/bin/sh\necho ok\n").unwrap();
+        let plist_opts = SimpleFileOptions::default().unix_permissions(0o644);
+        w.start_file("Contents/Info.plist", plist_opts).unwrap();
+        w.write_all(b"<plist/>").unwrap();
+        w.start_file(
+            "Contents/Frameworks/Foo.framework/Versions/A/Foo",
+            plist_opts,
+        )
+        .unwrap();
+        w.write_all(b"lib").unwrap();
+        w.add_symlink(
+            "Contents/Frameworks/Foo.framework/Versions/Current",
+            "A",
+            SimpleFileOptions::default(),
+        )
+        .unwrap();
+        w.finish().unwrap();
+    }
+
+    let out = dir.join("apps");
+    let first = extract_zip(&app_zip, &out, None, false).unwrap();
+    assert!(
+        first
+            .paths
+            .iter()
+            .all(|p| p.starts_with(Path::new("Demo.app/Contents"))),
+        "bare Contents/ should be wrapped in Demo.app: {:?}",
+        first.paths
+    );
+    assert!(out.join("Demo.app/Contents/Info.plist").is_file());
+    let bin_mode = fs::metadata(out.join("Demo.app/Contents/MacOS/demo"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_ne!(bin_mode & 0o100, 0, "executable bit should be restored");
+    assert_eq!(
+        bin_mode & 0o7077,
+        0,
+        "SUID/SGID/group/world bits must be stripped"
+    );
+    let plist_mode = fs::metadata(out.join("Demo.app/Contents/Info.plist"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        plist_mode & 0o111,
+        0,
+        "regular file should not be executable"
+    );
+    let link_target =
+        fs::read_link(out.join("Demo.app/Contents/Frameworks/Foo.framework/Versions/Current"))
+            .unwrap();
+    assert_eq!(link_target, PathBuf::from("A"));
+
+    // 2. Re-extracting into the same directory numbers before `.app` (`Demo (1).app`),
+    //    never `Demo.app (1)` which Finder would treat as a plain folder.
+    let second = extract_zip(&app_zip, &out, None, false).unwrap();
+    assert!(
+        second
+            .paths
+            .iter()
+            .all(|p| p.starts_with(Path::new("Demo (1).app/Contents"))),
+        "collision must preserve .app extension: {:?}",
+        second.paths
+    );
+    assert!(out.join("Demo (1).app/Contents/Info.plist").is_file());
+    assert!(!out.join("Demo.app (1)").exists());
+}
+
+#[test]
+fn escaping_and_absolute_symlinks_are_rejected_in_zip_and_tar() {
+    for bad_target in ["../../outside", "/etc/passwd"] {
+        let temp = sandbox();
+        let dir = temp.path();
+
+        // ZIP
+        let zip_path = dir.join("evil.zip");
+        let mut w = ZipWriter::new(File::create(&zip_path).unwrap());
+        w.start_file("App.app/Contents/Info.plist", SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(b"ok").unwrap();
+        w.add_symlink(
+            "App.app/Contents/bad",
+            bad_target,
+            SimpleFileOptions::default(),
+        )
+        .unwrap();
+        w.finish().unwrap();
+
+        let out = dir.join("out_zip");
+        for dry in [true, false] {
+            assert!(
+                extract_zip(&zip_path, &out, None, dry).is_err(),
+                "zip should reject {bad_target} (dry={dry})"
+            );
+            assert!(!out.exists());
+        }
+
+        // TAR
+        let tar_path = dir.join("evil.tar");
+        let mut tb = tar::Builder::new(File::create(&tar_path).unwrap());
+        let mut h = tar::Header::new_gnu();
+        h.set_size(2);
+        h.set_mode(0o644);
+        h.set_cksum();
+        tb.append_data(&mut h, "App.app/Contents/Info.plist", &b"ok"[..])
+            .unwrap();
+        let mut lh = tar::Header::new_gnu();
+        lh.set_entry_type(tar::EntryType::Symlink);
+        lh.set_size(0);
+        lh.set_mode(0o777);
+        lh.set_cksum();
+        tb.append_link(&mut lh, "App.app/Contents/bad", bad_target)
+            .unwrap();
+        tb.finish().unwrap();
+
+        let out_tar = dir.join("out_tar");
+        for dry in [true, false] {
+            let opts = ExtractOptions {
+                dry_run: dry,
+                ..Default::default()
+            };
+            assert!(
+                extract_archive(&tar_path, &out_tar, &opts, |_, _| true).is_err(),
+                "tar should reject {bad_target} (dry={dry})"
+            );
+            assert!(!out_tar.exists());
+        }
     }
 }

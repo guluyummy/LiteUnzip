@@ -12,12 +12,12 @@ pub fn show(app: &mut Window, ui: &mut egui::Ui) {
     path_list(app, ui);
 }
 
-fn label_cell(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+fn label_cell(ui: &mut egui::Ui, width: f32, text: &str, color: egui::Color32) {
     ui.allocate_ui_with_layout(
-        Vec2::new(LABEL_COL_W, 26.0),
+        Vec2::new(width, 26.0),
         Layout::left_to_right(Align::Center),
         |ui| {
-            ui.set_min_width(LABEL_COL_W);
+            ui.set_min_width(width);
             ui.label(
                 RichText::new(text)
                     .size(tone::typography::TEXT_SM)
@@ -30,10 +30,12 @@ fn label_cell(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
 fn controls(app: &mut Window, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let p = tone::palette(&ctx);
+    let lang = app.lang();
+    let label_w = if lang.is_en() { 64.0 } else { LABEL_COL_W };
 
     // Row 1: Destination directory (strictly left-aligned on the same column as encoding selector)
     ui.horizontal(|ui| {
-        label_cell(ui, "解压到", p.ink_muted);
+        label_cell(ui, label_w, lang.pick("解压到", "Extract to"), p.ink_muted);
         let btn_w = 64.0;
         let path_w = (ui.available_width() - btn_w - 8.0).max(80.0);
         let dest = app.display_dest().to_owned();
@@ -51,7 +53,10 @@ fn controls(app: &mut Window, ui: &mut egui::Ui) {
             },
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add(tone::secondary_button("更改", p)).clicked() {
+            if ui
+                .add(tone::secondary_button(lang.pick("更改", "Change"), p))
+                .clicked()
+            {
                 app.pick_destination(&ctx);
             }
         });
@@ -63,10 +68,11 @@ fn controls(app: &mut Window, ui: &mut egui::Ui) {
     {
         let before = app.encoding;
         ui.horizontal(|ui| {
-            label_cell(ui, "编码", p.ink_muted);
-            let auto = app
-                .detected
-                .map_or("自动检测".to_owned(), |s| format!("自动 · {s}"));
+            label_cell(ui, label_w, lang.pick("编码", "Encoding"), p.ink_muted);
+            let auto = app.detected.map_or_else(
+                || lang.pick("自动检测", "Auto-detect").to_owned(),
+                |s| format!("{} · {s}", lang.pick("自动", "Auto")),
+            );
             egui::ComboBox::from_id_salt("encoding")
                 .width(136.0)
                 .selected_text(app.encoding.unwrap_or(&auto))
@@ -84,7 +90,11 @@ fn controls(app: &mut Window, ui: &mut egui::Ui) {
                 });
 
             if !app.candidates.is_empty() && app.encoding.is_none() {
-                let hint = format!("编码有歧义 · {}", app.candidates.join(" / "));
+                let hint = format!(
+                    "{} · {}",
+                    lang.pick("编码有歧义", "Ambiguous"),
+                    app.candidates.join(" / ")
+                );
                 icons::warning(ui, tone::geometry::ICON_SM, p.warning_ink);
                 ui.add(
                     egui::Label::new(
@@ -102,22 +112,29 @@ fn controls(app: &mut Window, ui: &mut egui::Ui) {
         }
     } else if app.format == Some(ArchiveFormat::SevenZ) {
         ui.horizontal(|ui| {
-            label_cell(ui, "编码", p.ink_muted);
+            label_cell(ui, label_w, lang.pick("编码", "Encoding"), p.ink_muted);
             ui.label(
-                RichText::new("UTF-16LE · 7z 原生 Unicode")
-                    .size(tone::typography::TEXT_XS)
-                    .color(p.ink_muted),
+                RichText::new(
+                    lang.pick("UTF-16LE · 7z 原生 Unicode", "UTF-16LE · 7z native Unicode"),
+                )
+                .size(tone::typography::TEXT_XS)
+                .color(p.ink_muted),
             );
         });
     } else if app.format == Some(ArchiveFormat::Rar) {
         let vols = app.plan.as_ref().map_or(1, |pl| pl.volumes);
         let text = if vols > 1 {
-            format!("UTF-8 · 分卷 RAR（共 {vols} 卷）")
+            if lang.is_en() {
+                format!("UTF-8 · Multi-volume RAR ({vols} parts)")
+            } else {
+                format!("UTF-8 · 分卷 RAR（共 {vols} 卷）")
+            }
         } else {
-            "UTF-8 · RAR 原生 Unicode".into()
+            lang.pick("UTF-8 · RAR 原生 Unicode", "UTF-8 · RAR native Unicode")
+                .into()
         };
         ui.horizontal(|ui| {
-            label_cell(ui, "编码", p.ink_muted);
+            label_cell(ui, label_w, lang.pick("编码", "Encoding"), p.ink_muted);
             ui.label(
                 RichText::new(text)
                     .size(tone::typography::TEXT_XS)
@@ -129,12 +146,12 @@ fn controls(app: &mut Window, ui: &mut egui::Ui) {
     // Row 3: Inline password input for encrypted ZIP / non-header-locked entries
     if !app.finished && app.plan.as_ref().is_some_and(|pl| pl.encrypted > 0) {
         ui.horizontal(|ui| {
-            label_cell(ui, "密码", p.ink_muted);
+            label_cell(ui, label_w, lang.pick("密码", "Password"), p.ink_muted);
             icons::lock(ui, tone::geometry::ICON_SM, p.ink_muted);
             ui.add(
                 egui::TextEdit::singleline(&mut *app.password)
                     .password(true)
-                    .hint_text("输入压缩包密码")
+                    .hint_text(lang.pick("输入压缩包密码", "Archive password"))
                     .desired_width(196.0),
             );
         });
@@ -142,6 +159,7 @@ fn controls(app: &mut Window, ui: &mut egui::Ui) {
 }
 
 fn path_list(app: &mut Window, ui: &mut egui::Ui) {
+    let lang = app.lang();
     let Some(plan) = &app.plan else {
         return;
     };
@@ -161,7 +179,7 @@ fn path_list(app: &mut Window, ui: &mut egui::Ui) {
                     let mut all = tree.count == plan.paths.len();
                     if ui
                         .add(
-                            egui::Checkbox::new(&mut all, "全选")
+                            egui::Checkbox::new(&mut all, lang.pick("全选", "All"))
                                 .indeterminate(tree.count > 0 && tree.count < plan.paths.len()),
                         )
                         .changed()
@@ -169,25 +187,28 @@ fn path_list(app: &mut Window, ui: &mut egui::Ui) {
                         tree.select(None, all);
                     }
                     ui.label(format!("{}/{}", tree.count, plan.paths.len()))
-                        .on_hover_text("勾选仅作用于当前压缩包，搜索不会更改选择");
+                        .on_hover_text(lang.pick(
+                            "勾选仅作用于当前压缩包，搜索不会更改选择",
+                            "Selection applies to this archive only; search does not change it",
+                        ));
                 } else {
                     ui.label(if app.finished {
-                        "已解压路径"
+                        lang.pick("已解压路径", "Extracted paths")
                     } else {
-                        "正在解压"
+                        lang.pick("正在解压", "Extracting")
                     });
                 }
                 if plan.skipped > 0 {
                     ui.label(
-                        RichText::new(format!("忽略 {}", plan.skipped))
+                        RichText::new(format!("{} {}", lang.pick("忽略", "Skipped"), plan.skipped))
                             .size(tone::typography::TEXT_XS)
                             .color(p.ink_muted),
                     )
-                    .on_hover_text("已忽略系统元数据");
+                    .on_hover_text(lang.pick("已忽略系统元数据", "macOS metadata skipped"));
                 }
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut tree.query)
-                        .hint_text("搜索文件或目录")
+                        .hint_text(lang.pick("搜索文件或目录", "Filter files or folders"))
                         .desired_width(ui.available_width()),
                 );
                 if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
@@ -198,7 +219,7 @@ fn path_list(app: &mut Window, ui: &mut egui::Ui) {
                 }
             });
             if tree.visible.is_empty() && !plan.paths.is_empty() {
-                ui.label("未找到匹配项");
+                ui.label(lang.pick("未找到匹配项", "No matching items"));
                 return;
             }
             let mut toggle = None;

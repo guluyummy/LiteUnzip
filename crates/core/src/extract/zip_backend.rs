@@ -78,15 +78,45 @@ impl Zip {
     pub(super) fn entry(&self, i: usize, name: &str) -> Metadata {
         let entry = &self.entries[i];
         let attributes = entry.external_attributes();
+        let symlink = entry.is_symlink();
+        let unix_mode = attributes >> 16;
+        let directory = !symlink
+            && (name.ends_with('/')
+                || attributes & 0x10 != 0
+                || (unix_mode & 0o170000) == 0o040000);
+        let executable = !directory && !symlink && (unix_mode & 0o111) != 0;
         Metadata {
             size: entry.size(),
             encrypted: entry.encrypted(),
-            directory: name.ends_with('/')
-                || attributes & 0x10 != 0
-                || (attributes >> 16) & 0o170000 == 0o040000,
+            directory,
+            executable,
+            symlink,
+            symlink_target: None,
             attributes,
-            dangerous: entry.is_symlink(),
+            dangerous: false,
         }
+    }
+
+    pub(super) fn read_symlink_target(
+        &self,
+        i: usize,
+        reader: &mut BufReader<File>,
+    ) -> Result<Option<String>> {
+        let entry = &self.entries[i];
+        if !entry.is_symlink() || entry.encrypted() {
+            return Ok(None);
+        }
+        ensure!(entry.size() <= 4096, "符号链接目标过长");
+        let settings = ZipReadOptions::new().enforce_header_consistency(false);
+        let body = entry
+            .as_ref()
+            .with_reader(&mut *reader, settings)
+            .context("读取 ZIP 符号链接失败")?;
+        let mut buf = Vec::with_capacity(entry.size() as usize);
+        body.take(4097).read_to_end(&mut buf)?;
+        ensure!(buf.len() as u64 == entry.size(), "符号链接长度不符");
+        let target = String::from_utf8(buf).context("符号链接目标不是有效的 UTF-8")?;
+        Ok(Some(target))
     }
     pub(super) fn stream(
         self,

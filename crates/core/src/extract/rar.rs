@@ -147,12 +147,18 @@ impl Rar {
             } else {
                 raw_name
             };
+            let executable = !is_dir
+                && (entry.file_attr & 0o170000) == 0o100000
+                && (entry.file_attr & 0o111) != 0;
             entries.push(Metadata {
                 size: if is_dir { 0 } else { entry.unpacked_size },
                 encrypted: entry.is_encrypted(),
                 attributes: 0,
                 dangerous: !entry.is_file() && !is_dir,
                 directory: is_dir,
+                executable,
+                symlink: false,
+                symlink_target: None,
             });
             names.push(normalized);
             archive = header
@@ -181,14 +187,7 @@ impl Rar {
     }
 
     pub(super) fn entry(&self, i: usize) -> Metadata {
-        let m = &self.entries[i];
-        Metadata {
-            size: m.size,
-            encrypted: m.encrypted,
-            attributes: m.attributes,
-            dangerous: m.dangerous,
-            directory: m.directory,
-        }
+        self.entries[i].clone()
     }
 
     pub(super) fn stream(
@@ -246,7 +245,8 @@ impl Rar {
                 i += 1;
                 continue;
             }
-            let (tx, rx) = sync_channel(0);
+            // Bounded 4-chunk pipeline (<= 256 KiB) overlaps libunrar decompression with disk writes.
+            let (tx, rx) = sync_channel(4);
             if entries.send((i, rx)).is_err() {
                 return Ok(());
             }
@@ -508,7 +508,9 @@ mod tests {
 
     #[test]
     fn rar5_rejects_short_output_before_publish() {
-        let tmp = tempfile::tempdir().unwrap();
+        let target_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let tmp = tempfile::tempdir_in(target_dir.canonicalize().unwrap()).unwrap();
         let path = tmp.path().join("short.rar");
         let out = tmp.path().join("out");
         let payload = b"short";

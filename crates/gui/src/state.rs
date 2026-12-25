@@ -2,6 +2,7 @@
 
 use crate::job::{Job, Outcome, Request};
 use crate::{
+    i18n::Language,
     preferences::{Preferences, PreferencesWindow},
     queue::{Queue, Status},
     tree::Tree,
@@ -58,6 +59,10 @@ pub fn format_bytes(n: u64) -> String {
 }
 
 impl Window {
+    pub fn lang(&self) -> Language {
+        self.prefs.language
+    }
+
     pub fn is_loaded(&self) -> bool {
         !self.path.as_os_str().is_empty()
     }
@@ -95,7 +100,11 @@ impl Window {
             ArchiveFormat::Rar => {
                 let vols = self.plan.as_ref().map_or(1, |p| p.volumes);
                 if vols > 1 {
-                    format!("RAR · {vols} 卷")
+                    if self.lang().is_en() {
+                        format!("RAR · {vols} parts")
+                    } else {
+                        format!("RAR · {vols} 卷")
+                    }
                 } else {
                     "RAR".into()
                 }
@@ -171,6 +180,11 @@ impl Window {
     }
 
     pub fn preferences_changed(&mut self, ctx: &egui::Context, old: &Preferences) {
+        if old.language != self.prefs.language
+            && let Some(plan) = &self.plan
+        {
+            self.cached_summary = format_summary(self.lang(), plan.paths.len(), plan.total_bytes);
+        }
         if !self.is_loaded() || self.finished || self.extracting || self.cancelling || self.closing
         {
             return;
@@ -272,7 +286,10 @@ impl Window {
                     }
                     Some(Status::Done(target))
                 } else if empty {
-                    self.notice = "没有可解压的文件".into();
+                    self.notice = self
+                        .lang()
+                        .pick("没有可解压的文件", "No files to extract")
+                        .into();
                     Some(Status::Failed(self.notice.clone()))
                 } else {
                     None
@@ -281,20 +298,26 @@ impl Window {
             Outcome::PasswordRequired(format) => {
                 self.locked = true;
                 self.format = Some(format);
-                self.notice = "文件名已加密，请输入密码后预览。".into();
+                self.notice = self
+                    .lang()
+                    .pick(
+                        "文件名已加密，请输入密码后预览。",
+                        "Filenames are encrypted. Enter password to preview.",
+                    )
+                    .into();
                 None
             }
             Outcome::Cancelled => {
                 self.notice = if extracting {
-                    "已取消解压"
+                    self.lang().pick("已取消解压", "Extraction cancelled")
                 } else {
-                    "已取消预览"
+                    self.lang().pick("已取消预览", "Preview cancelled")
                 }
                 .into();
                 Some(Status::Cancelled)
             }
             Outcome::Error(error) => {
-                self.notice = friendly_error(&error);
+                self.notice = friendly_error(self.lang(), &error);
                 Some(Status::Failed(self.notice.clone()))
             }
         };
@@ -340,24 +363,24 @@ impl Window {
             job.cancel();
             self.cancelling = true;
         } else if self.queue.active() {
-            self.notice = "已取消解压".into();
+            self.notice = self
+                .lang()
+                .pick("已取消解压", "Extraction cancelled")
+                .into();
             self.advance(ctx, Status::Cancelled);
         }
     }
 
     fn rebuild_plan_cache(&mut self, plan: &ExtractionPlan) {
-        self.cached_summary = format!(
-            "{} 项 · {}",
-            plan.paths.len(),
-            format_bytes(plan.total_bytes)
-        );
+        self.cached_summary = format_summary(self.lang(), plan.paths.len(), plan.total_bytes);
         self.tree = Tree::new(&plan.paths);
     }
 
     pub fn pick(&mut self, ctx: &egui::Context) {
+        let lang = self.lang();
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("压缩包", ARCHIVE_EXTENSIONS)
-            .add_filter("所有文件", &["*"])
+            .add_filter(lang.pick("压缩包", "Archives"), ARCHIVE_EXTENSIONS)
+            .add_filter(lang.pick("所有文件", "All files"), &["*"])
             .pick_files()
         {
             self.open_many(ctx, path);
@@ -427,26 +450,65 @@ impl Window {
     }
 }
 
-fn friendly_error(error: &str) -> String {
+fn format_summary(lang: Language, count: usize, total_bytes: u64) -> String {
+    if lang.is_en() {
+        let unit = if count == 1 { "item" } else { "items" };
+        format!("{count} {unit} · {}", format_bytes(total_bytes))
+    } else {
+        format!("{count} 项 · {}", format_bytes(total_bytes))
+    }
+}
+
+fn friendly_error(lang: Language, error: &str) -> String {
     if error.contains("加密条目需要密码") {
-        return "所选文件已加密，请输入密码再解压。".into();
+        return lang
+            .pick(
+                "所选文件已加密，请输入密码再解压。",
+                "Selected files are encrypted. Enter password to extract.",
+            )
+            .into();
     }
     let hint = if error.contains("分卷") {
-        "请把所有分卷放在同一文件夹，再打开首卷"
+        lang.pick(
+            "请把所有分卷放在同一文件夹，再打开首卷",
+            "Place all volumes in the same folder and open the first part",
+        )
     } else if error.contains("密码") || error.contains("password") {
-        "请检查密码和压缩包是否完整"
+        lang.pick(
+            "请检查密码和压缩包是否完整",
+            "Check the password and verify the archive is intact",
+        )
     } else if error.contains("Permission denied") || error.contains("Operation not permitted") {
-        "请检查文件权限，或更换解压位置"
+        lang.pick(
+            "请检查文件权限，或更换解压位置",
+            "Check file permissions or choose another destination folder",
+        )
     } else if error.contains("No space left") {
-        "请释放磁盘空间，或更换解压位置"
+        lang.pick(
+            "请释放磁盘空间，或更换解压位置",
+            "Free up disk space or choose another destination folder",
+        )
     } else if error.contains("No such file") {
-        "找不到文件，请重新选择压缩包"
+        lang.pick(
+            "找不到文件，请重新选择压缩包",
+            "File not found. Please select the archive again",
+        )
     } else if error.contains("无法识别") {
-        "请检查文件格式，确认下载已完成"
+        lang.pick(
+            "请检查文件格式，确认下载已完成",
+            "Check the archive format and ensure the download is complete",
+        )
     } else if error.contains("损坏") || error.contains("invalid") {
-        "请重新下载压缩包后再试"
+        lang.pick(
+            "请重新下载压缩包后再试",
+            "Archive appears corrupted. Re-download and try again",
+        )
     } else {
         return error.to_owned();
     };
-    format!("{hint}。{error}")
+    if lang.is_en() {
+        format!("{hint}. {error}")
+    } else {
+        format!("{hint}。{error}")
+    }
 }

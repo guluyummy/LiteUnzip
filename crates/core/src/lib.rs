@@ -67,7 +67,7 @@ pub fn detect_format(path: &Path) -> Result<ArchiveFormat> {
 }
 
 pub fn list_archive(path: &Path, encoding: Option<&str>) -> Result<Listing> {
-    let mut reader = BufReader::new(File::open(path)?);
+    let mut reader = BufReader::with_capacity(256 * 1024, File::open(path)?);
     match identify(path, &mut reader)? {
         ArchiveFormat::Zip => list_names_with_encoding(reader, encoding),
         ArchiveFormat::SevenZ => extract::list_seven(&mut reader, encoding),

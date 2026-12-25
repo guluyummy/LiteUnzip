@@ -38,19 +38,25 @@ pub(crate) use seven::list_seven;
 use zip_backend::Zip;
 type Check<'a> = dyn FnMut(u64, u64) -> Result<()> + 'a;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Metadata {
     size: u64,
     encrypted: bool,
     attributes: u32,
     dangerous: bool,
     directory: bool,
+    executable: bool,
+    symlink: bool,
+    symlink_target: Option<String>,
 }
 struct Item {
     output: Option<usize>,
     size: u64,
     encrypted: bool,
     directory: bool,
+    executable: bool,
+    symlink: bool,
+    symlink_target: Option<String>,
 }
 
 const MAX_BYTES: u64 = 8 << 30;
@@ -157,7 +163,7 @@ fn run(
             Ok(())
         };
         check(0, 0)?;
-        let mut reader = BufReader::new(File::open(path)?);
+        let mut reader = BufReader::with_capacity(256 * 1024, File::open(path)?);
         let format = if zip_only {
             ArchiveFormat::Zip
         } else {
@@ -202,6 +208,9 @@ fn run(
                 size,
                 encrypted,
                 directory,
+                executable,
+                symlink,
+                mut symlink_target,
                 attributes,
                 dangerous,
             } = match &backend {
@@ -211,26 +220,45 @@ fn run(
                 Backend::Streams(s) => s.entry(i),
             };
             let kind = (attributes >> 16) & 0o170000;
+            let allowed_kind = if symlink {
+                matches!(kind, 0 | 0o120000)
+            } else {
+                matches!(kind, 0 | 0o040000 | 0o100000)
+            };
             ensure!(
-                !dangerous && attributes & 0x440 == 0 && matches!(kind, 0 | 0o040000 | 0o100000),
+                !dangerous && attributes & 0x440 == 0 && allowed_kind,
                 "不支持链接或特殊文件 {name:?}"
             );
             ensure!(!directory || size == 0, "目录含有数据 {name:?}");
+            ensure!(!symlink || size <= 4096, "符号链接目标过长 {name:?}");
+            let is_metadata = name
+                .split('/')
+                .any(|s| matches!(s, "__MACOSX" | ".DS_Store") || s.starts_with("._"));
+            ensure!(
+                !(is_metadata && symlink),
+                "不支持元数据中的符号链接 {name:?}"
+            );
+            if symlink
+                && symlink_target.is_none()
+                && let Backend::Zip(z) = &backend
+            {
+                z.validate(i, &name, &mut reader)?;
+                symlink_target = z.read_symlink_target(i, &mut reader)?;
+            }
             items.push(Item {
                 output: None,
                 size,
                 encrypted,
                 directory,
+                executable,
+                symlink,
+                symlink_target,
             });
-            if options.filter_metadata
-                && name
-                    .split('/')
-                    .any(|s| matches!(s, "__MACOSX" | ".DS_Store") || s.starts_with("._"))
-            {
+            if options.filter_metadata && is_metadata {
                 plan.skipped += 1;
                 continue;
             }
-            if let Backend::Zip(z) = &backend {
+            if !symlink && let Backend::Zip(z) = &backend {
                 z.validate(i, &name, &mut reader)?;
             }
             budget = budget
@@ -254,21 +282,30 @@ fn run(
             return Ok(plan);
         };
         let first_root = first.iter().next().unwrap();
-        let wrap = options.named_folder || plan.paths.iter().any(|p| !p.starts_with(first_root));
+        let archive_stem = if format == ArchiveFormat::Rar {
+            rar::clean_volume_stem(path)
+        } else {
+            streams::stem(path, format)
+        };
+        // A `Foo.app.zip` packed from inside `Foo.app` has only `Contents/` at top level;
+        // wrap it back into `Foo.app/Contents/...` instead of spilling a bare `Contents/` folder.
+        let bare_app_contents = first_root.eq_ignore_ascii_case("Contents")
+            && archive_stem
+                .as_deref()
+                .is_some_and(|s| output::is_macos_bundle(Path::new(s)));
+        let wrap = options.named_folder
+            || bare_app_contents
+            || plan.paths.iter().any(|p| !p.starts_with(first_root));
         let root = if wrap {
-            let stem = if format == ArchiveFormat::Rar {
-                rar::clean_volume_stem(path)
-            } else {
-                streams::stem(path, format)
-            };
-            checked_path(stem.as_deref().context("无效的压缩包文件名")?)?
+            checked_path(archive_stem.as_deref().context("无效的压缩包文件名")?)?
         } else {
             PathBuf::from(first_root)
         };
         let single_file =
             !wrap && plan.paths.len() == 1 && seen.get(first) == Some(&false) && first == &root;
         let dest = output::destination(destination, false)?;
-        let target = output::available(dest.dir.as_ref(), &root, single_file)?;
+        let preserve_ext = single_file || output::is_macos_bundle(&root);
+        let target = output::available(dest.dir.as_ref(), &root, preserve_ext)?;
         if options.named_folder {
             seen.clear();
         }
@@ -314,6 +351,18 @@ fn run(
         if options.collapse_duplicate_dirs && !wrap && !single_file {
             collapse(&mut plan.paths, &mut items, &target, &root);
         }
+        // Validate every symlink's resolved target against the final extraction root before writing.
+        for item in &items {
+            if item.symlink
+                && let Some(idx) = item.output
+            {
+                let rel = &plan.paths[idx];
+                ensure!(rel != &target, "不支持顶层独立符号链接 {rel:?}");
+                if let Some(link_target) = &item.symlink_target {
+                    checked_symlink_target(rel, link_target, &target)?;
+                }
+            }
+        }
         if let Some(selected) = &options.selected_paths {
             let mut wanted: std::collections::HashSet<_> =
                 selected.iter().map(|p| p.as_os_str()).collect();
@@ -353,16 +402,49 @@ fn run(
             let mut stage = output::Stage::new(dest.dir.as_ref().context("目标目录不存在")?)?;
             let mut buffer = [0; 64 * 1024];
             let mut done = 0;
+            let mut pending_symlinks: Vec<(PathBuf, String)> = Vec::new();
             let mut consume = |i: usize, body: &mut dyn Read| -> Result<()> {
                 check(done, plan.total_bytes)?;
                 let item = &items[i];
                 let relative = item.output.map(|j| &plan.paths[j]);
+                if item.symlink {
+                    let mut target_bytes = Vec::new();
+                    let mut written = 0u64;
+                    loop {
+                        let n = body.read(&mut buffer).context(if item.encrypted {
+                            "密码错误或加密数据损坏"
+                        } else {
+                            "读取压缩条目失败"
+                        })?;
+                        if n == 0 {
+                            break;
+                        }
+                        ensure!(n as u64 <= item.size - written, "解压长度越界 {relative:?}");
+                        if relative.is_some() {
+                            target_bytes.extend_from_slice(&buffer[..n]);
+                            done += n as u64;
+                        }
+                        written += n as u64;
+                        check(done, plan.total_bytes)?;
+                    }
+                    ensure!(written == item.size, "解压长度不符 {relative:?}");
+                    if let Some(path) = relative {
+                        let link_target = match &item.symlink_target {
+                            Some(t) => t.clone(),
+                            None => String::from_utf8(target_bytes)
+                                .context("符号链接目标不是有效的 UTF-8")?,
+                        };
+                        checked_symlink_target(path, &link_target, &target)?;
+                        pending_symlinks.push((path.clone(), link_target));
+                    }
+                    return Ok(());
+                }
                 let mut file = match relative {
                     Some(path) if item.directory => {
                         stage.directory(path)?;
                         None
                     }
-                    Some(path) => Some(stage.file(path)?),
+                    Some(path) => Some(stage.file(path, item.executable)?),
                     None => None,
                 };
                 let mut written = 0;
@@ -394,6 +476,11 @@ fn run(
                 Backend::Streams(s) => s.stream(&mut reader, options, &mut consume)?,
             };
             ensure!(done == plan.total_bytes, "解压总量不符");
+            // Create validated intra-archive symlinks only after all regular files are staged.
+            for (link_path, link_target) in pending_symlinks {
+                check(done, plan.total_bytes)?;
+                stage.symlink(&link_path, &link_target)?;
+            }
             check(done, plan.total_bytes)?;
             stage.publish(&target)?;
         }
@@ -462,6 +549,43 @@ fn check_parents(
             ensure!(seen.get(parent) != Some(&false), "文件与目录冲突 {path:?}");
         }
     }
+    Ok(())
+}
+
+fn checked_symlink_target(link_path: &Path, target_raw: &str, root: &Path) -> Result<()> {
+    ensure!(
+        !target_raw.is_empty() && target_raw.len() <= 4096,
+        "不安全的符号链接目标 {link_path:?}"
+    );
+    ensure!(
+        !target_raw.starts_with('/')
+            && !target_raw.contains(['\\', '\0', ':'])
+            && !target_raw.contains(char::is_control),
+        "不安全的符号链接目标 {link_path:?}"
+    );
+    let inner = link_path
+        .strip_prefix(root)
+        .ok()
+        .filter(|p| !p.as_os_str().is_empty())
+        .with_context(|| format!("不支持顶层独立符号链接 {link_path:?}"))?;
+    let mut depth = inner.parent().map_or(0usize, |p| p.components().count());
+    let mut has_component = false;
+    for seg in target_raw.split('/') {
+        match seg {
+            "" | "." => continue,
+            ".." => {
+                depth = depth
+                    .checked_sub(1)
+                    .with_context(|| format!("符号链接越界 {link_path:?} -> {target_raw:?}"))?;
+                has_component = true;
+            }
+            _ => {
+                depth += 1;
+                has_component = true;
+            }
+        }
+    }
+    ensure!(has_component, "不安全的符号链接目标 {link_path:?}");
     Ok(())
 }
 

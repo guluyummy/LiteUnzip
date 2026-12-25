@@ -233,7 +233,7 @@ impl TonePalette {
 
 /// Returns the active Light or Dark Tone UI palette for the current `egui::Context`.
 pub fn palette(ctx: &egui::Context) -> &'static TonePalette {
-    if ctx.style().visuals.dark_mode {
+    if ctx.theme() == egui::Theme::Dark {
         &TonePalette::DARK
     } else {
         &TonePalette::LIGHT
@@ -355,19 +355,21 @@ pub fn primary_button<'a>(label: &'a str, p: &TonePalette) -> egui::Button<'a> {
             .color(p.ink_on_primary)
             .strong(),
     )
+    .wrap_mode(egui::TextWrapMode::Extend)
     .fill(p.primary)
     .stroke(Stroke::NONE)
     .corner_radius(geometry::RADIUS_SM)
     .min_size(Vec2::new(88.0, 30.0))
 }
 
-/// Tone UI compact secondary action button (subtle neutral surface, 64×26px).
+/// Tone UI compact secondary action button (single-line, subtle neutral surface, 26px height).
 pub fn secondary_button<'a>(label: &'a str, p: &TonePalette) -> egui::Button<'a> {
     egui::Button::new(
         egui::RichText::new(label)
             .size(typography::TEXT_XS)
             .color(p.ink_secondary),
     )
+    .wrap_mode(egui::TextWrapMode::Extend)
     .fill(p.bg_surface)
     .stroke(Stroke::new(1.0_f32, p.border))
     .corner_radius(geometry::RADIUS_SM)

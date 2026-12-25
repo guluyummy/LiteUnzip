@@ -105,9 +105,12 @@ pub fn render(app: &mut Window, ctx: &egui::Context) {
                         ui.set_min_width(ui.available_width());
                         ui.label(
                             RichText::new(if app.queuing() {
-                                "松开以加入队列"
+                                app.lang().pick("松开以加入队列", "Drop to add to queue")
                             } else {
-                                "松开以预览压缩包 · 支持多选"
+                                app.lang().pick(
+                                    "松开以预览压缩包 · 支持多选",
+                                    "Drop to preview · Multi-file",
+                                )
                             })
                             .size(tone::typography::TEXT_XS)
                             .color(p.ink),
@@ -136,9 +139,13 @@ pub fn render(app: &mut Window, ctx: &egui::Context) {
 
 fn settings_button(app: &mut Window, ui: &mut egui::Ui) {
     let p = tone::palette(ui.ctx());
+    let lang = app.lang();
     if ui
-        .add_enabled(!app.closing, tone::secondary_button("偏好设置", p))
-        .on_hover_text("偏好设置  ⌘,")
+        .add_enabled(
+            !app.closing,
+            tone::secondary_button(lang.pick("偏好设置", "Settings"), p),
+        )
+        .on_hover_text(lang.pick("偏好设置  ⌘,", "Preferences  ⌘,"))
         .clicked()
     {
         app.editor.open(&app.prefs);
@@ -168,8 +175,9 @@ fn handle_shortcuts(app: &mut Window, ctx: &egui::Context) {
 
 fn header(app: &mut Window, ui: &mut egui::Ui, ctx: &egui::Context) {
     let p = tone::palette(ctx);
+    let lang = app.lang();
     let badge = app.format_badge();
-    let btn_w = 128.0 + ui.spacing().item_spacing.x;
+    let btn_w = 144.0 + ui.spacing().item_spacing.x;
     let badge_w = badge
         .as_ref()
         .map_or(0.0, |b| (b.chars().count() as f32 * 7.5 + 16.0).max(34.0));
@@ -215,7 +223,14 @@ fn header(app: &mut Window, ui: &mut egui::Ui, ctx: &egui::Context) {
             if ui
                 .add_enabled(
                     !app.closing,
-                    tone::secondary_button(if app.queuing() { "添加" } else { "换文件" }, p),
+                    tone::secondary_button(
+                        if app.queuing() {
+                            lang.pick("添加", "Add")
+                        } else {
+                            lang.pick("换文件", "Open")
+                        },
+                        p,
+                    ),
                 )
                 .clicked()
             {

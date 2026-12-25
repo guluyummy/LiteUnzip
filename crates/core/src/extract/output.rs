@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use rustix::fs::{
-    AtFlags, Mode, OFlags, RenameFlags, mkdirat, open, openat, renameat_with, statat, unlinkat,
+    AtFlags, Mode, OFlags, RenameFlags, mkdirat, open, openat, renameat_with, statat, symlinkat,
+    unlinkat,
 };
 use rustix::io::Errno;
 use std::collections::HashSet;
@@ -65,12 +66,47 @@ pub(super) fn destination(path: &Path, create: bool) -> Result<Destination> {
     Ok(result)
 }
 
-pub(super) fn available(dir: Option<&File>, root: &Path, single_file: bool) -> Result<PathBuf> {
+/// Common macOS package/bundle directory extensions that Finder treats as single items.
+/// Collision numbering must stay before the extension (`App (1).app`, never `App.app (1)`).
+pub(super) fn is_macos_bundle(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "app"
+            | "appex"
+            | "bundle"
+            | "framework"
+            | "kext"
+            | "key"
+            | "numbers"
+            | "pages"
+            | "pkg"
+            | "playground"
+            | "plugin"
+            | "prefpane"
+            | "qlgenerator"
+            | "rtfd"
+            | "scptd"
+            | "sketch"
+            | "xcodeproj"
+            | "xcworkspace"
+            | "xpc"
+    )
+}
+
+pub(super) fn available(
+    dir: Option<&File>,
+    root: &Path,
+    preserve_extension: bool,
+) -> Result<PathBuf> {
     let Some(dir) = dir else {
         return Ok(root.into());
     };
     let mut candidate = root.to_owned();
-    let stem = if single_file {
+    let keep_ext = preserve_extension && root.extension().is_some();
+    let stem = if keep_ext {
         root.file_stem().unwrap()
     } else {
         root.as_os_str()
@@ -82,7 +118,7 @@ pub(super) fn available(dir: Option<&File>, root: &Path, single_file: bool) -> R
             Ok(_) => (),
         }
         candidate = PathBuf::from(format!("{} ({n})", stem.to_string_lossy()));
-        if single_file && let Some(ext) = root.extension() {
+        if keep_ext && let Some(ext) = root.extension() {
             candidate.as_mut_os_string().push(".");
             candidate.as_mut_os_string().push(ext);
         }
@@ -130,18 +166,25 @@ impl<'a> Stage<'a> {
         Ok(dir)
     }
 
-    pub(super) fn file(&mut self, path: &Path) -> Result<File> {
+    pub(super) fn file(&mut self, path: &Path, executable: bool) -> Result<File> {
         let parent = self.directory(path.parent().unwrap())?;
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let file = openat(
-            parent,
-            path.file_name().unwrap(),
-            flags,
-            Mode::RUSR | Mode::WUSR,
-        )?;
+        let mode = if executable {
+            Mode::RUSR | Mode::WUSR | Mode::XUSR
+        } else {
+            Mode::RUSR | Mode::WUSR
+        };
+        let file = openat(parent, path.file_name().unwrap(), flags, mode)?;
         self.created.push((path.into(), AtFlags::empty()));
         Ok(file.into())
+    }
+
+    pub(super) fn symlink(&mut self, path: &Path, target: &str) -> Result<()> {
+        let parent = self.directory(path.parent().unwrap())?;
+        symlinkat(target, parent, path.file_name().unwrap())?;
+        self.created.push((path.into(), AtFlags::empty()));
+        Ok(())
     }
 
     pub(super) fn publish(mut self, root: &Path) -> Result<()> {

@@ -6,6 +6,7 @@ use eframe::egui::{self, Margin, RichText, Stroke};
 pub fn show(app: &mut Window, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let p = tone::palette(&ctx);
+    let lang = app.lang();
     let rect = ui.available_rect_before_wrap();
 
     egui::Frame::new()
@@ -31,33 +32,36 @@ pub fn show(app: &mut Window, ui: &mut egui::Ui) {
                     icons::lock(&mut child, 20.0, p.ink);
                 }
                 ui.label(
-                    RichText::new("文件名已加密")
+                    RichText::new(lang.pick("文件名已加密", "Encrypted Filenames"))
                         .size(tone::typography::TEXT_LG)
                         .color(p.ink)
                         .strong(),
                 );
                 if rect.height() >= 126.0 {
                     ui.label(
-                        RichText::new("输入密码解锁文件列表与预览路径")
-                            .size(tone::typography::TEXT_XS)
-                            .color(p.ink_muted),
+                        RichText::new(lang.pick(
+                            "输入密码解锁文件列表与预览路径",
+                            "Enter password to unlock archive listing",
+                        ))
+                        .size(tone::typography::TEXT_XS)
+                        .color(p.ink_muted),
                     );
                 }
 
                 ui.horizontal(|ui| {
-                    let row_w = 270.0_f32.min(ui.available_width());
+                    let row_w = 290.0_f32.min(ui.available_width());
                     let pad = ((ui.available_width() - row_w) / 2.0).max(0.0);
                     ui.add_space(pad);
                     ui.label(
-                        RichText::new("密码")
+                        RichText::new(lang.pick("密码", "Password"))
                             .size(tone::typography::TEXT_SM)
                             .color(p.ink_muted),
                     );
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut *app.password)
                             .password(true)
-                            .hint_text("输入压缩包密码")
-                            .desired_width((row_w - 118.0).max(120.0)),
+                            .hint_text(lang.pick("输入压缩包密码", "Archive password"))
+                            .desired_width((row_w - 134.0).max(110.0)),
                     );
                     if response.changed() {
                         app.notice.clear();
@@ -67,7 +71,7 @@ pub fn show(app: &mut Window, ui: &mut egui::Ui) {
                     if ui
                         .add_enabled(
                             !app.password.is_empty() && app.job.is_none(),
-                            tone::primary_button("解锁预览", p),
+                            tone::primary_button(lang.pick("解锁预览", "Unlock"), p),
                         )
                         .clicked()
                         || enter && !app.password.is_empty()
